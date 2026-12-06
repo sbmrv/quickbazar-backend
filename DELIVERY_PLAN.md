@@ -29,6 +29,25 @@ Found while reading the code. These lose or misplace money, so they come before 
 
 Acceptance: a regression test per row (see Phase 6), and the ledger always balances: for every `DELIVERED` shipment there are exactly the expected entries.
 
+### Phase 0 status (branch `udit-fix`)
+
+| # | Status | Notes |
+|---|--------|-------|
+| 0.1 | Done | Each shipment is refunded only its share. Shares add up to the exact amount paid (`payments/split.js`). Refunds are reserved with one conditional write that also caps the total at the amount paid, then sent to Razorpay (`payments/refunds.js`). A failed refund is marked `failed` and retried by the new reconcile job. The refund fallback no longer invents a refund in production. |
+| 0.2 | **Not started: needs your decision** | Refund and restock policy for `DELIVERY_FAILED` (see Open questions 1 and 2). |
+| 0.3 | Done | The first capture is claimed atomically. A capture on a cancelled order is recorded as `payment.captured_late` and refunded in full. |
+| 0.4 | Done | Failures in the ledger, refund and queue steps after a transition are logged, not swallowed. A reconcile job (every 5 minutes) posts any delivery ledger that is missing and retries failed refunds. |
+| 0.5 | Done | COD cash is counted in the same transaction as its ledger row, once per shipment. Remittances use one conditional write, validate the amount, and commit with their ledger and record. |
+| 0.6 | Done | New order states `PARTIALLY_DELIVERED`, `FAILED` and `RETURNED`. Orders no longer stay `IN_PROGRESS` after every shipment has settled. |
+| 0.7 | Done | A status change is one conditional write on the previous status. A racing request gets 409 and none of the follow-up steps run twice. Rider steps that repeat are no-ops. |
+| 0.8 | Done | Audit entries for manual rider assignment, rider approve/suspend, COD remittances, admin refunds, and payout batches and payments. |
+
+Also fixed while doing this:
+- **The rider API returned the delivery OTP and pickup code.** Rider responses now use a view without them (`toShipmentView(..., 'rider')`), so a rider can no longer read the OTP from the API and skip the customer.
+- **Seller payouts were under-paid.** `createPayoutBatch` subtracted paid payouts a second time even though the ledger balance already excludes them. It now holds back only payouts still pending or approved.
+
+Still to do for money safety: item 0.2, a DB-backed integration run of the refund and ledger transactions (these use Mongo transactions and were tested with mocks only), and the Phase 1 event log.
+
 ## Phase 1: Logging and observability (do alongside Phase 0)
 
 Three layers, each with a different audience.

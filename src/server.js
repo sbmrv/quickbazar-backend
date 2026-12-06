@@ -5,6 +5,7 @@ import { closeRedis, connectRedis } from './config/redis.js';
 import { createApp } from './app.js';
 import { startAssignmentWorker } from './jobs/assignment.js';
 import { startPaymentHoldWorker } from './jobs/paymentHold.js';
+import { startReconcileWorker } from './jobs/reconcile.js';
 import { startSellerAcceptWorker } from './jobs/sellerAccept.js';
 import { startStaleRiderWorker } from './jobs/staleRiders.js';
 import { attachSocket } from './sockets/io.js';
@@ -46,6 +47,7 @@ startSellerAcceptWorker();
 startPaymentHoldWorker();
 startAssignmentWorker();
 startStaleRiderWorker();
+startReconcileWorker();
 
 httpServer.listen(env.PORT, () => {
   logger.info({ port: env.PORT }, 'api listening');

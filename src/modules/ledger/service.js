@@ -1,20 +1,68 @@
+import mongoose from 'mongoose';
 import { AppError } from '../../utils/AppError.js';
-import { Order } from '../orders/model.js';
+import { logger } from '../../utils/logger.js';
+import { writeAudit } from '../audit/service.js';
+import { Order, Shipment } from '../orders/model.js';
 import { Rider } from '../riders/model.js';
 import { Seller } from '../sellers/model.js';
 import { getSetting } from '../settings/service.js';
 import { CodRemittance, LedgerEntry, Payout } from './model.js';
 
+/** @param {unknown} err */
+function isDuplicateKey(err) {
+  return Boolean(err && typeof err === 'object' && 'code' in err && err.code === 11000);
+}
+
 /**
  * Insert one ledger row. A duplicate (ref, type) is ignored.
  * @param {Record<string, unknown>} entry
+ * @returns {Promise<boolean>} true if the row was inserted, false if it already existed
  */
 async function once(entry) {
   try {
     await LedgerEntry.create(entry);
+    return true;
   } catch (err) {
-    if (err && typeof err === 'object' && 'code' in err && err.code === 11000) return;
+    if (isDuplicateKey(err)) return false;
     throw err;
+  }
+}
+
+/**
+ * Run writes together or not at all. Needs a replica set, which checkout already requires.
+ * @param {(session: import('mongoose').ClientSession) => Promise<void>} work
+ */
+async function inTransaction(work) {
+  const session = await mongoose.startSession();
+  try {
+    await session.withTransaction(() => work(session));
+  } finally {
+    session.endSession();
+  }
+}
+
+/**
+ * Record cash a rider collected on COD and add it to the cash they hold. The ledger row and the
+ * balance change commit together, and a repeat for the same shipment changes nothing, so a retry
+ * can never count the same cash twice.
+ * @param {string} riderId
+ * @param {string} shipmentId
+ * @param {number} cash
+ */
+async function postCodCash(riderId, shipmentId, cash) {
+  try {
+    await inTransaction(async (session) => {
+      const seen = await LedgerEntry.exists({ refType: 'shipment', refId: shipmentId, type: 'cod_cash' }).session(session);
+      if (seen) return;
+      await LedgerEntry.create(
+        [{ accountType: 'rider', accountId: riderId, direction: 'debit', amountPaise: cash, type: 'cod_cash', refType: 'shipment', refId: shipmentId, note: 'Cash collected' }],
+        { session },
+      );
+      await Rider.updateOne({ _id: riderId }, { $inc: { cashInHandPaise: cash } }, { session });
+    });
+  } catch (err) {
+    // Two runs raced and the other one won; its transaction holds the row, ours rolled back.
+    if (!isDuplicateKey(err)) throw err;
   }
 }
 
@@ -40,9 +88,34 @@ export async function postDeliveryLedger(shipment) {
   const order = await Order.findById(shipment.orderId).lean();
   if (order?.paymentMethod === 'COD' && shipment.riderId) {
     const cash = shipment.cod?.amountPaise ?? 0;
-    await Rider.updateOne({ _id: shipment.riderId }, { $inc: { cashInHandPaise: cash } });
-    await once({ accountType: 'rider', accountId: String(shipment.riderId), direction: 'debit', amountPaise: cash, type: 'cod_cash', refType: 'shipment', refId, note: 'Cash collected' });
+    if (cash > 0) await postCodCash(String(shipment.riderId), refId, cash);
   }
+}
+
+/**
+ * Post the ledger for delivered shipments that have none. Posting is idempotent, so this is safe to
+ * run on a timer: it repairs a delivery whose ledger post failed or never ran.
+ * @param {{ since?: Date, limit?: number }} [options]
+ */
+export async function reconcileDeliveryLedgers({ since = new Date(Date.now() - 30 * 86400000), limit = 200 } = {}) {
+  const delivered = await Shipment.find({ status: 'DELIVERED', deliveredAt: { $gte: since } })
+    .sort({ deliveredAt: 1 })
+    .limit(limit)
+    .lean();
+  let posted = 0;
+  for (const shipment of delivered) {
+    const refId = String(shipment._id);
+    const has = await LedgerEntry.exists({ refType: 'shipment', refId, type: 'seller_earning' });
+    if (has) continue;
+    try {
+      await postDeliveryLedger(shipment);
+      posted += 1;
+      logger.warn({ shipmentId: refId }, 'posted a missing delivery ledger');
+    } catch (err) {
+      logger.error({ err, shipmentId: refId }, 'could not post a missing delivery ledger');
+    }
+  }
+  return { checked: delivered.length, posted };
 }
 
 /**
@@ -85,32 +158,46 @@ export async function sellerStatement(sellerId) {
 /**
  * @param {Date} periodStart
  * @param {Date} periodEnd
+ * @param {{ actorId: string, ip: string }} actor
  */
-export async function createPayoutBatch(periodStart, periodEnd) {
+export async function createPayoutBatch(periodStart, periodEnd, actor) {
   const sellers = await Seller.find({ status: 'approved' }).select('_id').lean();
   const created = [];
   for (const seller of sellers) {
-    const amount = await balancePaise('seller', String(seller._id));
-    const paid = await Payout.aggregate([
-      { $match: { accountId: seller._id, status: 'paid' } },
+    // The ledger balance already has paid payouts taken off (see setPayoutStatus), so only
+    // payouts still waiting to be paid are held back here. Subtracting paid ones again would
+    // underpay the seller, and ignoring waiting ones would pay the same money twice.
+    const balance = await balancePaise('seller', String(seller._id));
+    const waiting = await Payout.aggregate([
+      { $match: { accountType: 'seller', accountId: seller._id, status: { $in: ['pending', 'approved'] } } },
       { $group: { _id: null, total: { $sum: '$amountPaise' } } },
     ]);
-    const due = amount - (paid[0]?.total ?? 0);
+    const due = balance - (waiting[0]?.total ?? 0);
     if (due <= 0) continue;
     const payout = await Payout.create({ accountType: 'seller', accountId: seller._id, amountPaise: due, periodStart, periodEnd });
     created.push(payout);
   }
+  await writeAudit({
+    actorId: actor.actorId,
+    action: 'payout.batch',
+    entityType: 'Payout',
+    entityId: 'batch',
+    after: { count: created.length, totalPaise: created.reduce((sum, row) => sum + row.amountPaise, 0), periodStart, periodEnd },
+    ip: actor.ip,
+  });
   return created;
 }
 
 /**
  * @param {string} payoutId
  * @param {string} status
- * @param {string} [utr]
+ * @param {string} utr
+ * @param {{ actorId: string, ip: string }} actor
  */
-export async function setPayoutStatus(payoutId, status, utr = '') {
+export async function setPayoutStatus(payoutId, status, utr, actor) {
   const payout = await Payout.findById(payoutId);
   if (!payout) throw new AppError('NOT_FOUND', 'Payout not found.', 404);
+  const before = payout.status;
   payout.status = status;
   if (utr) payout.utr = utr;
   if (status === 'paid') {
@@ -126,30 +213,58 @@ export async function setPayoutStatus(payoutId, status, utr = '') {
     });
   }
   await payout.save();
+  await writeAudit({
+    actorId: actor.actorId,
+    action: `payout.${status}`,
+    entityType: 'Payout',
+    entityId: String(payout._id),
+    before: { status: before },
+    after: { status, utr: payout.utr },
+    ip: actor.ip,
+  });
   return payout;
 }
 
 /**
+ * Record cash a rider handed in. The balance check and change are one conditional write, so two
+ * deposits cannot both spend the same cash, and the balance, the ledger row and the remittance
+ * record commit together.
  * @param {string} riderId
  * @param {number} amountPaise
- * @param {string} receivedBy
+ * @param {{ actorId: string, ip: string }} actor
  * @param {string} note
  */
-export async function recordRemittance(riderId, amountPaise, receivedBy, note) {
-  const rider = await Rider.findById(riderId);
-  if (!rider) throw new AppError('NOT_FOUND', 'Rider not found.', 404);
-  if (amountPaise > rider.cashInHandPaise) throw new AppError('COD_AMOUNT', 'Deposit is larger than cash in hand.', 400);
-  rider.cashInHandPaise -= amountPaise;
-  await rider.save();
-  await once({
-    accountType: 'rider',
-    accountId: String(rider._id),
-    direction: 'credit',
-    amountPaise,
-    type: 'cod_remittance',
-    refType: 'remittance',
-    refId: `${rider._id}:${Date.now()}`,
-    note,
+export async function recordRemittance(riderId, amountPaise, actor, note) {
+  if (!Number.isInteger(amountPaise) || amountPaise <= 0) {
+    throw new AppError('VALIDATION_ERROR', 'Deposit must be a whole number of paise above zero.', 400);
+  }
+  if (!mongoose.isValidObjectId(riderId)) throw new AppError('NOT_FOUND', 'Rider not found.', 404);
+  let remittance;
+  await inTransaction(async (session) => {
+    const debited = await Rider.updateOne(
+      { _id: riderId, cashInHandPaise: { $gte: amountPaise } },
+      { $inc: { cashInHandPaise: -amountPaise } },
+      { session },
+    );
+    if (debited.modifiedCount !== 1) {
+      const exists = await Rider.exists({ _id: riderId }).session(session);
+      throw exists
+        ? new AppError('COD_AMOUNT', 'Deposit is larger than cash in hand.', 400)
+        : new AppError('NOT_FOUND', 'Rider not found.', 404);
+    }
+    [remittance] = await CodRemittance.create([{ riderId, amountPaise, receivedBy: actor.actorId, note }], { session });
+    await LedgerEntry.create(
+      [{ accountType: 'rider', accountId: String(riderId), direction: 'credit', amountPaise, type: 'cod_remittance', refType: 'remittance', refId: String(remittance._id), note }],
+      { session },
+    );
   });
-  return CodRemittance.create({ riderId, amountPaise, receivedBy, note });
+  await writeAudit({
+    actorId: actor.actorId,
+    action: 'cod.remittance',
+    entityType: 'Rider',
+    entityId: String(riderId),
+    after: { amountPaise, remittanceId: String(remittance._id), note },
+    ip: actor.ip,
+  });
+  return remittance;
 }

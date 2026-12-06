@@ -2,9 +2,14 @@ import mongoose from 'mongoose';
 import { env } from '../../config/env.js';
 import { razorpayClient, razorpayKeyId } from '../../config/razorpay.js';
 import { AppError } from '../../utils/AppError.js';
+import { logger } from '../../utils/logger.js';
+import { writeAudit } from '../audit/service.js';
 import { Order, Payment, Shipment } from '../orders/model.js';
 import { transitionShipment } from '../shipments/service.js';
+import { CAPTURED_STATES, refundIfPaid } from './refunds.js';
 import { paymentSignature, signaturesMatch, webhookSignature } from './sign.js';
+
+export { refundIfPaid, refundShipmentIfPaid, retryFailedRefunds } from './refunds.js';
 
 const seen = new mongoose.Schema(
   { eventId: { type: String, required: true, unique: true }, type: { type: String, required: true } },
@@ -49,14 +54,40 @@ export async function createProviderOrder(order) {
  * @param {string} providerPaymentId
  */
 export async function capturePayment(providerOrderId, providerPaymentId) {
-  const payment = await Payment.findOne({ providerOrderId });
-  if (!payment) return null;
-  if (payment.status === 'captured') return payment;
-  payment.status = 'captured';
-  payment.providerPaymentId = providerPaymentId;
-  payment.events.push({ type: 'payment.captured', at: new Date(), providerPaymentId });
-  await payment.save();
-  await Order.updateOne({ _id: payment.orderId }, { paymentStatus: 'paid', status: 'PLACED' });
+  // One conditional write decides who handles this capture, so the webhook and the checkout
+  // callback cannot both run it.
+  const payment = await Payment.findOneAndUpdate(
+    { providerOrderId, status: { $nin: CAPTURED_STATES } },
+    {
+      $set: { status: 'captured', providerPaymentId },
+      $push: { events: { type: 'payment.captured', at: new Date(), providerPaymentId } },
+    },
+    { returnDocument: 'after' },
+  );
+  if (!payment) return Payment.findOne({ providerOrderId });
+
+  const order = await Order.findById(payment.orderId);
+  if (!order) return payment;
+
+  if (order.status === 'CANCELLED') {
+    // The money arrived after we gave up on the order (the payment window ran out, or an earlier
+    // attempt was reported failed). Nothing will be delivered, so give it back.
+    logger.warn({ orderId: String(order._id), providerPaymentId }, 'payment captured after order was cancelled; refunding');
+    await Payment.updateOne(
+      { _id: payment._id },
+      { $push: { events: { type: 'payment.captured_late', at: new Date(), providerPaymentId } } },
+    );
+    try {
+      await refundIfPaid(String(order._id), 'Payment captured after the order was cancelled', undefined, { key: 'late-capture' });
+    } catch (err) {
+      // The refund row is marked failed and is retried by the reconcile job.
+      logger.error({ err, orderId: String(order._id) }, 'late-capture refund failed');
+    }
+    return payment;
+  }
+
+  await Order.updateOne({ _id: order._id }, { paymentStatus: 'paid' });
+  await Order.updateOne({ _id: order._id, status: 'PENDING_PAYMENT' }, { status: 'PLACED' });
   const shipments = await Shipment.find({ orderId: payment.orderId });
   for (const shipment of shipments) {
     if (shipment.status === 'PAYMENT_PENDING') {
@@ -71,7 +102,7 @@ export async function capturePayment(providerOrderId, providerPaymentId) {
  */
 export async function failPayment(providerOrderId) {
   const payment = await Payment.findOne({ providerOrderId });
-  if (!payment || payment.status === 'captured' || payment.status === 'failed') return payment;
+  if (!payment || payment.status === 'failed' || CAPTURED_STATES.includes(payment.status)) return payment;
   payment.status = 'failed';
   payment.events.push({ type: 'payment.failed', at: new Date() });
   await payment.save();
@@ -127,27 +158,21 @@ export async function verifyCheckout(userId, body) {
 }
 
 /**
- * Refund a captured online payment. COD is a no-op. Idempotent per payment.
+ * Admin-triggered refund of what is left of an order's online payment.
  * @param {string} orderId
  * @param {string} reason
- * @param {number} [amountPaise]
+ * @param {{ actorId: string, ip: string }} actor
  */
-export async function refundIfPaid(orderId, reason, amountPaise) {
-  const payment = await Payment.findOne({ orderId });
-  if (!payment || payment.provider !== 'razorpay' || payment.status !== 'captured') return null;
-  const already = payment.refunds.reduce((sum, row) => sum + (row.amountPaise ?? 0), 0);
-  const due = amountPaise ?? payment.amountPaise - already;
-  if (due <= 0) return payment;
-  const client = razorpayClient();
-  let refundId = `local_${Date.now()}`;
-  if (client && payment.providerPaymentId) {
-    const refund = await client.payments.refund(payment.providerPaymentId, { amount: due });
-    refundId = refund.id;
-  }
-  payment.refunds.push({ refundId, amountPaise: due, status: 'processed', reason });
-  payment.status = already + due >= payment.amountPaise ? 'refunded' : 'partially_refunded';
-  await payment.save();
-  await Order.updateOne({ _id: orderId }, { paymentStatus: payment.status });
+export async function adminRefund(orderId, reason, actor) {
+  const payment = await refundIfPaid(orderId, reason);
+  await writeAudit({
+    actorId: actor.actorId,
+    action: 'payment.refund',
+    entityType: 'Order',
+    entityId: orderId,
+    after: { reason, refundedPaise: payment?.refundedPaise ?? 0, status: payment?.status ?? null },
+    ip: actor.ip,
+  });
   return payment;
 }
 

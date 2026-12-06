@@ -17,7 +17,11 @@ const orderSchema = new mongoose.Schema(
     },
     paymentMethod: { type: String, enum: ['COD', 'ONLINE'], required: true },
     paymentStatus: { type: String, default: 'pending' },
-    status: { type: String, enum: ['PENDING_PAYMENT', 'PLACED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'], default: 'PLACED' },
+    status: {
+      type: String,
+      enum: ['PENDING_PAYMENT', 'PLACED', 'IN_PROGRESS', 'COMPLETED', 'PARTIALLY_DELIVERED', 'RETURNED', 'FAILED', 'CANCELLED'],
+      default: 'PLACED',
+    },
     couponCode: { type: String, default: '' },
     idempotencyKey: { type: String, required: true },
   },
@@ -72,6 +76,8 @@ const paymentSchema = new mongoose.Schema(
     providerPaymentId: { type: String, default: '' },
     status: { type: String, default: 'pending' },
     amountPaise: { type: Number, required: true },
+    /** Running total of refunds that are pending or done. Kept in step with `refunds` by one atomic write. */
+    refundedPaise: { type: Number, default: 0 },
     refunds: { type: [mongoose.Schema.Types.Mixed], default: [] },
     events: { type: [mongoose.Schema.Types.Mixed], default: [] },
   },

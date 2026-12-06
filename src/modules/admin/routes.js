@@ -108,7 +108,7 @@ router.post('/shipments/:id/mark-delivered', async (req, res) => {
 router.post('/shipments/:id/assign-rider', async (req, res) => {
   const { sendOk } = await import('../../utils/apiResponse.js');
   const { manualAssign } = await import('../riders/service.js');
-  sendOk(res, await manualAssign(req.params.id, String(req.body?.riderId ?? '')));
+  sendOk(res, await manualAssign(req.params.id, String(req.body?.riderId ?? ''), actorFrom(req)));
 });
 
 router.get('/riders', async (req, res) => {
@@ -119,12 +119,12 @@ router.get('/riders', async (req, res) => {
 router.post('/riders/:id/approve', async (req, res) => {
   const { sendOk } = await import('../../utils/apiResponse.js');
   const { setRiderStatus } = await import('../riders/service.js');
-  sendOk(res, await setRiderStatus(req.params.id, 'approved'));
+  sendOk(res, await setRiderStatus(req.params.id, 'approved', actorFrom(req)));
 });
 router.post('/riders/:id/suspend', async (req, res) => {
   const { sendOk } = await import('../../utils/apiResponse.js');
   const { setRiderStatus } = await import('../riders/service.js');
-  sendOk(res, await setRiderStatus(req.params.id, 'suspended'));
+  sendOk(res, await setRiderStatus(req.params.id, 'suspended', actorFrom(req)));
 });
 router.get('/payments', validate(listOrdersSchema), async (req, res) => {
   const { sendOk } = await import('../../utils/apiResponse.js');
@@ -134,8 +134,8 @@ router.get('/payments', validate(listOrdersSchema), async (req, res) => {
 });
 router.post('/payments/:orderId/refund', async (req, res) => {
   const { sendOk } = await import('../../utils/apiResponse.js');
-  const { refundIfPaid } = await import('../payments/service.js');
-  sendOk(res, await refundIfPaid(req.params.orderId, String(req.body?.reason ?? 'Admin refund')));
+  const { adminRefund } = await import('../payments/service.js');
+  sendOk(res, await adminRefund(req.params.orderId, String(req.body?.reason ?? 'Admin refund'), actorFrom(req)));
 });
 router.get('/coupons', async (req, res) => {
   const { sendOk } = await import('../../utils/apiResponse.js');
@@ -170,17 +170,17 @@ router.get('/payouts', async (req, res) => {
 router.post('/payouts', async (req, res) => {
   const { sendOk } = await import('../../utils/apiResponse.js');
   const { createPayoutBatch } = await import('../ledger/service.js');
-  sendOk(res, await createPayoutBatch(new Date(req.body.periodStart), new Date(req.body.periodEnd)), { status: 201 });
+  sendOk(res, await createPayoutBatch(new Date(req.body.periodStart), new Date(req.body.periodEnd), actorFrom(req)), { status: 201 });
 });
 router.post('/payouts/:id/paid', async (req, res) => {
   const { sendOk } = await import('../../utils/apiResponse.js');
   const { setPayoutStatus } = await import('../ledger/service.js');
-  sendOk(res, await setPayoutStatus(req.params.id, 'paid', String(req.body?.utr ?? '')));
+  sendOk(res, await setPayoutStatus(req.params.id, 'paid', String(req.body?.utr ?? ''), actorFrom(req)));
 });
 router.post('/cod-remittances', async (req, res) => {
   const { sendOk } = await import('../../utils/apiResponse.js');
   const { recordRemittance } = await import('../ledger/service.js');
-  sendOk(res, await recordRemittance(req.body.riderId, Number(req.body.amountPaise), actorFrom(req).actorId, String(req.body.note ?? '')), { status: 201 });
+  sendOk(res, await recordRemittance(String(req.body?.riderId ?? ''), Number(req.body?.amountPaise), actorFrom(req), String(req.body?.note ?? '')), { status: 201 });
 });
 router.get('/analytics/summary', async (req, res) => {
   const { sendOk } = await import('../../utils/apiResponse.js');

@@ -26,7 +26,8 @@ flowchart LR
     W2[payment-hold<br/>expire unpaid]
     W3[assignment<br/>offer / expire]
     W4[stale-riders<br/>sweep + reconcile]
-    W5[watchdog + reconcilers<br/>planned]:::planned
+    W6[reconcile<br/>missing ledgers, failed refunds]
+    W5[watchdog for stuck shipments<br/>planned]:::planned
   end
 
   M[(MongoDB<br/>replica set)]
@@ -97,10 +98,11 @@ Side effects of a transition (`transitionShipment`):
 
 | Move | Effect |
 |------|--------|
+| every move | One conditional write on the previous status; a racing request gets 409 and no follow-up repeats |
 | any → `DELIVERED` / `DELIVERY_FAILED` / `CANCELLED` / `REJECTED` | Rider is released (`releaseRider`) |
 | `PLACED` | Notify seller, schedule the seller-accept timeout |
 | `ACCEPTED` | Enqueue rider assignment |
-| `REJECTED` / `CANCELLED` / `RETURNED` | Restock (early states), refund if paid, reverse ledger if it was delivered |
+| `REJECTED` / `CANCELLED` / `RETURNED` | Restock (early states), refund this shipment's share if paid, reverse ledger if it was delivered |
 | `DELIVERED` | Settle stock, post ledger (seller net, commission, rider pay, COD cash) |
 | every move | Update the order status, push to store, buyer, shipment and admin rooms |
 

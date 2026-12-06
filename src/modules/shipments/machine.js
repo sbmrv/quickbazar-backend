@@ -45,13 +45,27 @@ export function canTransition(from, to, actor) {
   return (table[from] ?? []).includes(to);
 }
 
+/** A shipment that ended with the goods in the buyer's hands (a rejected return leaves them there). */
+const HANDED_OVER = new Set(['DELIVERED', 'RETURN_REJECTED']);
+/** Statuses a shipment cannot leave, plus DELIVERED, which only a return request can reopen. */
+const SETTLED = new Set(['DELIVERED', 'DELIVERY_FAILED', 'CANCELLED', 'REJECTED', 'RETURNED', 'RETURN_REJECTED']);
+
 /**
+ * Derive the order status from its shipments. Once every shipment has settled the order always
+ * gets a final status, so a mix of outcomes never leaves it stuck as IN_PROGRESS.
  * @param {string[]} statuses
  */
 export function deriveOrderStatus(statuses) {
   if (statuses.length === 0) return 'PLACED';
-  if (statuses.every((status) => status === 'DELIVERED')) return 'COMPLETED';
-  if (statuses.every((status) => status === 'CANCELLED' || status === 'REJECTED')) return 'CANCELLED';
-  if (statuses.some((status) => !['PLACED', 'CANCELLED', 'REJECTED'].includes(status))) return 'IN_PROGRESS';
+  if (statuses.every((status) => SETTLED.has(status))) {
+    const handedOver = statuses.filter((status) => HANDED_OVER.has(status)).length;
+    if (handedOver === statuses.length) return 'COMPLETED';
+    if (handedOver > 0) return 'PARTIALLY_DELIVERED';
+    if (statuses.includes('RETURNED')) return 'RETURNED';
+    if (statuses.includes('DELIVERY_FAILED')) return 'FAILED';
+    return 'CANCELLED';
+  }
+  if (statuses.every((status) => status === 'PAYMENT_PENDING')) return 'PENDING_PAYMENT';
+  if (statuses.some((status) => !['PLACED', 'PAYMENT_PENDING', 'CANCELLED', 'REJECTED'].includes(status))) return 'IN_PROGRESS';
   return 'PLACED';
 }

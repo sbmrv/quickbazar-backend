@@ -7,14 +7,26 @@ import { Seller } from '../sellers/model.js';
 import { emitRoom } from '../../sockets/hub.js';
 import { canTransition, deriveOrderStatus } from './machine.js';
 import { Shipment } from '../orders/model.js';
+import { refundShipmentIfPaid } from '../payments/refunds.js';
 import { releaseRider } from '../riders/claim.js';
+import { logger } from '../../utils/logger.js';
 
 /** Statuses that end a rider's trip, whoever triggers them (rider, buyer, seller, admin or system). */
 const RELEASES_RIDER = ['DELIVERED', 'DELIVERY_FAILED', 'CANCELLED', 'REJECTED'];
 
 /**
+ * Follow-up steps run after the status change is saved. If one fails the shipment has still moved,
+ * so log it loudly (a reconcile job repairs ledger and refund gaps) instead of hiding it.
+ * @param {string} label
+ * @param {Record<string, unknown>} context
+ */
+const logFailure = (label, context) => (err) => {
+  logger.error({ err, ...context }, label);
+};
+
+/**
  * @param {Record<string, any>} shipment
- * @param {'buyer' | 'seller' | 'admin'} audience
+ * @param {'buyer' | 'seller' | 'rider' | 'admin'} audience
  */
 export function toShipmentView(shipment, audience) {
   const ready = ['READY_FOR_PICKUP', 'PICKED_UP', 'ARRIVED', 'DELIVERED'].includes(shipment.status);
@@ -35,6 +47,9 @@ export function toShipmentView(shipment, audience) {
     pickupCode: (audience === 'seller' || audience === 'admin') && ready ? shipment.pickupCode : undefined,
     deliveryOtp: audience === 'buyer' || audience === 'admin' ? shipment.deliveryOtp : undefined,
     deliveredAt: shipment.deliveredAt ?? null,
+    // The rider needs the cash to collect but must never see the codes: the delivery OTP is how the
+    // buyer proves the handover, and the pickup code is how the seller does.
+    codAmountPaise: audience === 'rider' || audience === 'admin' ? shipment.cod?.amountPaise : undefined,
   };
 }
 
@@ -63,68 +78,85 @@ async function broadcast(shipment, title, body) {
 }
 
 /**
+ * Move a shipment to a new status. The change is one conditional write that only applies if the
+ * shipment is still in the status the caller saw, so two requests racing for the same move cannot
+ * both win: the loser gets a 409 and none of the follow-up steps (ledger, refund, restock) repeat.
+ *
+ * Returns the saved shipment. Use the returned document, not the one passed in, for anything
+ * further: the passed-in document is not updated.
+ *
  * @param {import('mongoose').Document} shipment
  * @param {string} to
- * @param {'seller' | 'buyer' | 'admin' | 'system'} actor
+ * @param {'seller' | 'buyer' | 'rider' | 'admin' | 'system'} actor
  * @param {string} by
  * @param {string} [note]
+ * @param {Record<string, unknown>} [extra] extra fields to save in the same write, such as `cod`
  */
-export async function transitionShipment(shipment, to, actor, by, note = '') {
+export async function transitionShipment(shipment, to, actor, by, note = '', extra = {}) {
   if (!canTransition(shipment.status, to, actor)) {
     throw new AppError('ILLEGAL_TRANSITION', `Cannot move this shipment from ${shipment.status} to ${to}.`, 409);
   }
   const previous = shipment.status;
-  shipment.status = to;
-  shipment.timeline.push({ status: to, at: new Date(), by, note });
-  if (to === 'REJECTED' || to === 'CANCELLED') shipment.cancelReason = note;
-  if (to === 'DELIVERED') shipment.deliveredAt = new Date();
-  await shipment.save();
-  if (RELEASES_RIDER.includes(to)) await releaseRider(shipment.riderId, shipment._id);
+  const set = { ...extra, status: to };
+  if (to === 'REJECTED' || to === 'CANCELLED') set.cancelReason = note;
+  if (to === 'DELIVERED') set.deliveredAt = new Date();
+  const moved = await Shipment.updateOne(
+    { _id: shipment._id, status: previous },
+    { $set: set, $push: { timeline: { status: to, at: new Date(), by, note } } },
+  );
+  if (moved.modifiedCount !== 1) {
+    throw new AppError('ILLEGAL_TRANSITION', 'This shipment was just updated by someone else. Refresh and try again.', 409);
+  }
+  const current = (await Shipment.findById(shipment._id)) ?? shipment;
+  const context = { shipmentId: String(current._id), orderId: String(current.orderId), from: previous, to };
+  if (RELEASES_RIDER.includes(to)) await releaseRider(current.riderId, current._id);
 
   const restockFrom = ['PLACED', 'ACCEPTED', 'PACKING', 'PAYMENT_PENDING'];
   if ((to === 'REJECTED' || to === 'CANCELLED') && restockFrom.includes(previous)) {
-    for (const item of shipment.items) {
+    for (const item of current.items) {
       await restockLine(null, { productId: item.productId, sku: item.sku, qty: item.qty });
     }
   }
   if (to === 'DELIVERED') {
-    for (const item of shipment.items) {
+    for (const item of current.items) {
       await settleLine({ productId: item.productId, sku: item.sku, qty: item.qty });
     }
   }
-  await syncOrder(shipment.orderId);
-  await broadcast(shipment, `Order ${to.toLowerCase()}`, note || `Shipment is now ${to}.`);
+  await syncOrder(current.orderId);
+  await broadcast(current, `Order ${to.toLowerCase()}`, note || `Shipment is now ${to}.`);
   if (to === 'PLACED') {
-    emitRoom(`store:${shipment.storeId}`, 'shipment:new', {
-      shipmentId: String(shipment._id),
-      orderId: String(shipment.orderId),
-      shipmentNumber: shipment.shipmentNumber,
-      status: shipment.status,
+    emitRoom(`store:${current.storeId}`, 'shipment:new', {
+      shipmentId: String(current._id),
+      orderId: String(current.orderId),
+      shipmentNumber: current.shipmentNumber,
+      status: current.status,
     });
     const { getSetting } = await import('../settings/service.js');
     const { scheduleSellerAccept } = await import('../../jobs/sellerAccept.js');
     const sellerSetting = await getSetting('seller');
-    const seller = await Seller.findById(shipment.sellerId).select('userId').lean();
+    const seller = await Seller.findById(current.sellerId).select('userId').lean();
     if (seller) {
-      await notifyUser(seller.userId, { title: 'New order', body: shipment.shipmentNumber, refType: 'shipment', refId: String(shipment._id) });
+      await notifyUser(seller.userId, { title: 'New order', body: current.shipmentNumber, refType: 'shipment', refId: String(current._id) });
     }
-    await scheduleSellerAccept(String(shipment._id), sellerSetting.acceptTimeoutSec).catch(() => {});
+    await scheduleSellerAccept(String(current._id), sellerSetting.acceptTimeoutSec).catch(
+      logFailure('could not schedule the seller accept timeout', context),
+    );
   }
   if (to === 'ACCEPTED') {
     const { enqueueAssignment } = await import('../../jobs/assignment.js');
-    await enqueueAssignment(String(shipment._id)).catch(() => {});
+    await enqueueAssignment(String(current._id)).catch(logFailure('could not enqueue rider assignment', context));
   }
   if (to === 'REJECTED' || to === 'CANCELLED' || to === 'RETURNED') {
-    const { refundIfPaid } = await import('../payments/service.js');
     const { reverseDeliveryLedger } = await import('../ledger/service.js');
-    if (previous === 'DELIVERED' || to === 'RETURNED') await reverseDeliveryLedger(shipment);
-    await refundIfPaid(String(shipment.orderId), note || to).catch(() => {});
+    if (previous === 'DELIVERED' || to === 'RETURNED') await reverseDeliveryLedger(current);
+    // Only this shipment's share goes back, not the whole order's payment.
+    await refundShipmentIfPaid(current, note || to).catch(logFailure('shipment refund failed', context));
   }
   if (to === 'DELIVERED') {
     const { postDeliveryLedger } = await import('../ledger/service.js');
-    await postDeliveryLedger(shipment).catch(() => {});
+    await postDeliveryLedger(current).catch(logFailure('delivery ledger post failed', context));
   }
-  return shipment;
+  return current;
 }
 
 /**

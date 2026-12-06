@@ -2,9 +2,10 @@ import mongoose from 'mongoose';
 import { getRedis } from '../../config/redis.js';
 import { AppError } from '../../utils/AppError.js';
 import { emitRoom } from '../../sockets/hub.js';
+import { writeAudit } from '../audit/service.js';
 import { User } from '../auth/model.js';
 import { Order, Shipment } from '../orders/model.js';
-import { transitionShipment } from '../shipments/service.js';
+import { toShipmentView, transitionShipment } from '../shipments/service.js';
 import { balancePaise } from '../ledger/service.js';
 import { respondToOffer } from '../../jobs/assignment.js';
 import { claimShipmentForRider } from './claim.js';
@@ -30,15 +31,26 @@ export async function applyRider(userId, body) {
 /**
  * @param {string} riderId
  * @param {'approved' | 'suspended'} status
+ * @param {{ actorId: string, ip: string }} actor
  */
-export async function setRiderStatus(riderId, status) {
+export async function setRiderStatus(riderId, status, actor) {
   const rider = await Rider.findById(riderId);
   if (!rider) throw new AppError('NOT_FOUND', 'Rider not found.', 404);
+  const before = rider.status;
   rider.status = status;
   await rider.save();
   if (status === 'approved') {
     await User.updateOne({ _id: rider.userId }, { $addToSet: { roles: 'rider' }, $pull: { pendingRoles: 'rider' } });
   }
+  await writeAudit({
+    actorId: actor.actorId,
+    action: `rider.${status === 'approved' ? 'approve' : 'suspend'}`,
+    entityType: 'Rider',
+    entityId: String(rider._id),
+    before: { status: before },
+    after: { status },
+    ip: actor.ip,
+  });
   return rider;
 }
 
@@ -75,7 +87,7 @@ export async function currentTrip(userId) {
   const rider = await Rider.findOne({ userId }).lean();
   if (!rider) return null;
   const shipment = rider.currentShipmentId ? await Shipment.findById(rider.currentShipmentId).lean() : null;
-  return { rider, shipment };
+  return { rider, shipment: shipment ? toShipmentView(shipment, 'rider') : null };
 }
 
 /**
@@ -87,40 +99,53 @@ export async function currentTrip(userId) {
 export async function riderAction(userId, shipmentId, action, body) {
   const rider = await Rider.findOne({ userId, status: 'approved' });
   if (!rider) throw new AppError('RIDER_REQUIRED', 'Ask an admin to approve your rider profile.', 403);
+  // Responses go to the rider's app, so they use the rider view: it must never carry the pickup
+  // code or the delivery OTP, which prove the handovers the rider is being asked to confirm.
   if (action === 'accept' || action === 'reject') {
-    return respondToOffer(userId, shipmentId, action === 'accept');
+    return toShipmentView(await respondToOffer(userId, shipmentId, action === 'accept'), 'rider');
   }
   const shipment = await Shipment.findOne({ _id: shipmentId, riderId: rider._id });
   if (!shipment) throw new AppError('NOT_FOUND', 'Shipment not found.', 404);
+  const done = (moved) => toShipmentView(moved, 'rider');
+  // A rider on a bad network retries; repeating a step that already happened is a harmless no-op.
+  const replay = { pickup: 'PICKED_UP', arrived: 'ARRIVED', deliver: 'DELIVERED', fail: 'DELIVERY_FAILED' }[action];
+  if (shipment.status === replay) return done(shipment);
+
   if (action === 'pickup') {
     if (shipment.pickupCode !== String(body.code ?? '')) throw new AppError('BAD_CODE', 'Pickup code did not match.', 400);
-    await transitionShipment(shipment, 'PICKED_UP', 'rider', userId, '');
-  } else if (action === 'arrived') {
-    await transitionShipment(shipment, 'ARRIVED', 'rider', userId, '');
-  } else if (action === 'deliver') {
+    return done(await transitionShipment(shipment, 'PICKED_UP', 'rider', userId, ''));
+  }
+  if (action === 'arrived') {
+    return done(await transitionShipment(shipment, 'ARRIVED', 'rider', userId, ''));
+  }
+  if (action === 'deliver') {
     if (shipment.deliveryOtp !== String(body.otp ?? '')) throw new AppError('BAD_OTP', 'Delivery OTP did not match.', 400);
     const order = await Order.findById(shipment.orderId).lean();
+    const extra = {};
     if (order?.paymentMethod === 'COD') {
       const due = shipment.cod?.amountPaise ?? order.pricing.grandTotal;
       if (Number(body.codAmountPaise) !== due) throw new AppError('COD_AMOUNT', 'Collected cash must equal the amount due.', 400);
-      shipment.cod = { amountPaise: due, collectedAt: new Date(), collectedBy: rider._id };
+      extra.cod = { amountPaise: due, collectedAt: new Date(), collectedBy: rider._id };
     }
-    // transitionShipment frees the rider as part of ending the trip.
-    await transitionShipment(shipment, 'DELIVERED', 'rider', userId, '');
+    // The cash details are saved in the same write as the status change, and the rider is freed
+    // there too.
+    const delivered = await transitionShipment(shipment, 'DELIVERED', 'rider', userId, '', extra);
     if (order?.paymentMethod === 'COD') await Order.updateOne({ _id: order._id }, { paymentStatus: 'collected' });
-  } else if (action === 'fail') {
-    await transitionShipment(shipment, 'DELIVERY_FAILED', 'rider', userId, String(body.reason ?? ''));
-    const order = await Order.findById(shipment.orderId).lean();
-    if (order?.paymentMethod === 'COD') await User.updateOne({ _id: shipment.buyerId }, { $inc: { codStrikes: 1 } });
+    return done(delivered);
   }
-  return shipment;
+  // action === 'fail'
+  const failed = await transitionShipment(shipment, 'DELIVERY_FAILED', 'rider', userId, String(body.reason ?? ''));
+  const order = await Order.findById(shipment.orderId).lean();
+  if (order?.paymentMethod === 'COD') await User.updateOne({ _id: shipment.buyerId }, { $inc: { codStrikes: 1 } });
+  return done(failed);
 }
 
 /**
  * @param {string} shipmentId
  * @param {string} riderId
+ * @param {{ actorId: string, ip: string }} actor
  */
-export async function manualAssign(shipmentId, riderId) {
+export async function manualAssign(shipmentId, riderId, actor) {
   if (!mongoose.isValidObjectId(riderId) || !mongoose.isValidObjectId(shipmentId)) {
     throw new AppError('NOT_FOUND', 'Rider or shipment not found.', 404);
   }
@@ -131,6 +156,15 @@ export async function manualAssign(shipmentId, riderId) {
   await claimShipmentForRider(rider._id, shipment._id);
   await Shipment.updateOne({ _id: shipment._id }, { $set: { 'assignment.state': 'ASSIGNED' } });
   emitRoom(`user:${rider.userId}`, 'rider:assigned', { shipmentId: String(shipment._id) });
+  await writeAudit({
+    actorId: actor.actorId,
+    action: 'shipment.assign_rider',
+    entityType: 'Shipment',
+    entityId: String(shipment._id),
+    before: { riderId: null },
+    after: { riderId: String(rider._id) },
+    ip: actor.ip,
+  });
   return Shipment.findById(shipment._id);
 }
 

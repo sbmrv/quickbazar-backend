@@ -57,8 +57,9 @@ export async function decideReturn(returnId, approve, actorId, actor) {
   if (!shipment) throw new AppError('NOT_FOUND', 'Shipment not found.', 404);
   request.status = approve ? 'approved' : 'rejected';
   await request.save();
-  await transitionShipment(shipment, approve ? 'RETURN_APPROVED' : 'RETURN_REJECTED', actor, actorId, request.reason);
-  if (approve) await transitionShipment(shipment, 'RETURNED', actor, actorId, 'Refund issued');
+  const decided = await transitionShipment(shipment, approve ? 'RETURN_APPROVED' : 'RETURN_REJECTED', actor, actorId, request.reason);
+  // transitionShipment returns the saved shipment; the one passed in is not updated.
+  if (approve) await transitionShipment(decided, 'RETURNED', actor, actorId, 'Refund issued');
   return request;
 }
 
