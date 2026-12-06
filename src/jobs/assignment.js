@@ -1,14 +1,23 @@
 import { Queue, Worker } from 'bullmq';
 import { createBullConnection, getRedis } from '../config/redis.js';
+import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
 import { notifyUser } from '../modules/notifications/service.js';
 import { Shipment } from '../modules/orders/model.js';
+import { ASSIGNABLE_STATUSES, claimShipmentForRider } from '../modules/riders/claim.js';
+import { riderGeoKey } from '../modules/riders/geoKey.js';
 import { Rider } from '../modules/riders/model.js';
 import { getSetting } from '../modules/settings/service.js';
 import { Store } from '../modules/stores/model.js';
 import { emitRoom } from '../sockets/hub.js';
 
-const queue = new Queue('assignment', { connection: createBullConnection() });
+// Job ids dedupe only while a job exists. Without removeOnComplete a finished job keeps its id
+// forever, so a later step with the same id (for example step 1 after a rejection restarts the
+// search) was silently dropped and the shipment stalled.
+const queue = new Queue('assignment', {
+  connection: createBullConnection(),
+  defaultJobOptions: { removeOnComplete: true, removeOnFail: 1000 },
+});
 
 /**
  * @param {string} shipmentId
@@ -35,7 +44,7 @@ export function startAssignmentWorker() {
  */
 async function offerNext(data) {
   const shipment = await Shipment.findById(data.shipmentId);
-  if (!shipment || shipment.riderId || !['ACCEPTED', 'PACKING', 'READY_FOR_PICKUP'].includes(shipment.status)) return;
+  if (!shipment || shipment.riderId || !ASSIGNABLE_STATUSES.includes(shipment.status)) return;
   const settings = await getSetting('rider');
   const steps = settings.offerRadiusKmSteps ?? [2, 4, 6];
   if (data.step >= steps.length) {
@@ -48,7 +57,7 @@ async function offerNext(data) {
   if (!store) return;
   const redis = getRedis();
   const nearby = await redis.geosearch(
-    `riders:geo:${store.city}`,
+    riderGeoKey(store.city),
     'FROMLONLAT',
     store.location.coordinates[0],
     store.location.coordinates[1],
@@ -117,20 +126,32 @@ async function expireOffer(data) {
  */
 export async function respondToOffer(userId, shipmentId, accept) {
   const rider = await Rider.findOne({ userId, status: 'approved' });
-  if (!rider) return null;
+  if (!rider) throw new AppError('RIDER_REQUIRED', 'Ask an admin to approve your rider profile.', 403);
   const shipment = await Shipment.findById(shipmentId);
-  if (!shipment) return null;
+  if (!shipment) throw new AppError('NOT_FOUND', 'Shipment not found.', 404);
   const offers = shipment.assignment?.offers ?? [];
   const offer = [...offers].reverse().find((row) => String(row.riderId) === String(rider._id) && row.response === 'pending');
-  if (!offer) return shipment;
-  offer.response = accept ? 'accepted' : 'rejected';
+  if (!offer) {
+    if (!accept) return shipment;
+    throw new AppError('OFFER_GONE', 'This offer is no longer available.', 409);
+  }
   if (accept) {
+    try {
+      await claimShipmentForRider(rider._id, shipment._id);
+    } catch (err) {
+      if (err instanceof AppError && err.code === 'SHIPMENT_UNAVAILABLE') {
+        offer.response = 'expired';
+        shipment.markModified('assignment');
+        await shipment.save();
+        throw new AppError('OFFER_GONE', 'This offer is no longer available.', 409);
+      }
+      throw err;
+    }
+    offer.response = 'accepted';
     shipment.riderId = rider._id;
     shipment.assignment = { state: 'ASSIGNED', offers };
-    rider.availability = 'busy';
-    rider.currentShipmentId = shipment._id;
-    await rider.save();
   } else {
+    offer.response = 'rejected';
     shipment.assignment = { state: 'OFFERED', offers };
   }
   shipment.markModified('assignment');

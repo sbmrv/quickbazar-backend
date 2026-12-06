@@ -7,6 +7,10 @@ import { Seller } from '../sellers/model.js';
 import { emitRoom } from '../../sockets/hub.js';
 import { canTransition, deriveOrderStatus } from './machine.js';
 import { Shipment } from '../orders/model.js';
+import { releaseRider } from '../riders/claim.js';
+
+/** Statuses that end a rider's trip, whoever triggers them (rider, buyer, seller, admin or system). */
+const RELEASES_RIDER = ['DELIVERED', 'DELIVERY_FAILED', 'CANCELLED', 'REJECTED'];
 
 /**
  * @param {Record<string, any>} shipment
@@ -75,6 +79,7 @@ export async function transitionShipment(shipment, to, actor, by, note = '') {
   if (to === 'REJECTED' || to === 'CANCELLED') shipment.cancelReason = note;
   if (to === 'DELIVERED') shipment.deliveredAt = new Date();
   await shipment.save();
+  if (RELEASES_RIDER.includes(to)) await releaseRider(shipment.riderId, shipment._id);
 
   const restockFrom = ['PLACED', 'ACCEPTED', 'PACKING', 'PAYMENT_PENDING'];
   if ((to === 'REJECTED' || to === 'CANCELLED') && restockFrom.includes(previous)) {

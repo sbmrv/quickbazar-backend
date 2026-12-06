@@ -49,29 +49,56 @@ export function attachSocket(httpServer) {
   io.on('connection', (socket) => {
     logger.debug({ socketId: socket.id }, 'socket connected');
 
-    socket.on('store:join', async (storeId) => {
-      if (!socket.user) return;
-      const seller = await Seller.findOne({ userId: socket.user.id, status: 'approved' }).lean();
-      if (!seller) return;
-      const { Store } = await import('../modules/stores/model.js');
-      const store = await Store.findOne({ _id: storeId, sellerId: seller._id }).lean();
-      if (store) socket.join(`store:${store._id}`);
-    });
-
-    socket.on('shipment:join', async (shipmentId) => {
-      if (!socket.user) return;
-      const shipment = await Shipment.findById(shipmentId).select('buyerId sellerId').lean();
-      if (!shipment) return;
-      if (String(shipment.buyerId) === socket.user.id || socket.user.roles.includes('admin')) {
-        socket.join(`shipment:${shipment._id}`);
+    /**
+     * Socket handlers are async and nothing awaits them, so a thrown error (a bad id, a Redis blip)
+     * would be an unhandled rejection. Catch and log instead.
+     * @param {string} event
+     * @param {(...args: any[]) => Promise<void>} handler
+     */
+    const guarded = (event, handler) => async (...args) => {
+      try {
+        await handler(...args);
+      } catch (err) {
+        logger.warn({ err, event, socketId: socket.id }, 'socket handler failed');
       }
-    });
+    };
 
-    socket.on('rider:location', async (body) => {
-      if (!socket.user) return;
-      const { ingestLocation } = await import('../modules/riders/location.js');
-      await ingestLocation(socket.user.id, body ?? {});
-    });
+    socket.on(
+      'store:join',
+      guarded('store:join', async (storeId) => {
+        if (!socket.user) return;
+        const seller = await Seller.findOne({ userId: socket.user.id, status: 'approved' }).lean();
+        if (!seller) return;
+        const { Store } = await import('../modules/stores/model.js');
+        const store = await Store.findOne({ _id: storeId, sellerId: seller._id }).lean();
+        if (store) socket.join(`store:${store._id}`);
+      }),
+    );
+
+    socket.on(
+      'shipment:join',
+      guarded('shipment:join', async (shipmentId) => {
+        if (!socket.user) return;
+        const shipment = await Shipment.findById(shipmentId).select('buyerId sellerId').lean();
+        if (!shipment) return;
+        if (String(shipment.buyerId) === socket.user.id || socket.user.roles.includes('admin')) {
+          socket.join(`shipment:${shipment._id}`);
+        }
+      }),
+    );
+
+    let lastPingAt = 0;
+    socket.on(
+      'rider:location',
+      guarded('rider:location', async (body) => {
+        if (!socket.user || !socket.user.roles.includes('rider')) return;
+        const now = Date.now();
+        if (now - lastPingAt < 500) return;
+        lastPingAt = now;
+        const { ingestLocation } = await import('../modules/riders/location.js');
+        await ingestLocation(socket.user.id, body);
+      }),
+    );
 
     socket.on('ping', (payload, ack) => {
       const body = {

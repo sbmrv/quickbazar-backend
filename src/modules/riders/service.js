@@ -1,9 +1,14 @@
+import mongoose from 'mongoose';
+import { getRedis } from '../../config/redis.js';
 import { AppError } from '../../utils/AppError.js';
+import { emitRoom } from '../../sockets/hub.js';
 import { User } from '../auth/model.js';
 import { Order, Shipment } from '../orders/model.js';
 import { transitionShipment } from '../shipments/service.js';
 import { balancePaise } from '../ledger/service.js';
 import { respondToOffer } from '../../jobs/assignment.js';
+import { claimShipmentForRider } from './claim.js';
+import { riderGeoKey } from './geoKey.js';
 import { Rider } from './model.js';
 
 /**
@@ -44,13 +49,23 @@ export async function setRiderStatus(riderId, status) {
 export async function setAvailability(userId, availability) {
   const rider = await Rider.findOne({ userId, status: 'approved' });
   if (!rider) throw new AppError('RIDER_REQUIRED', 'Ask an admin to approve your rider profile.', 403);
-  if (rider.availability === 'busy' && availability === 'offline') {
-    throw new AppError('RIDER_BUSY', 'Finish the current trip before going offline.', 409);
+  if (rider.availability === 'busy') {
+    if (availability === 'offline') throw new AppError('RIDER_BUSY', 'Finish the current trip before going offline.', 409);
+    return rider;
   }
-  rider.availability = availability;
-  rider.lastSeenAt = new Date();
-  await rider.save();
-  return rider;
+  // Conditional write so this cannot overwrite a trip claimed a moment ago.
+  const updated = await Rider.findOneAndUpdate(
+    { _id: rider._id, availability: { $ne: 'busy' } },
+    { availability, lastSeenAt: new Date() },
+    { returnDocument: 'after' },
+  );
+  if (!updated) throw new AppError('RIDER_BUSY', 'You were just assigned a trip.', 409);
+  if (availability === 'offline') {
+    const redis = getRedis();
+    await redis.zrem(riderGeoKey(updated.city), String(updated._id));
+    await redis.del(`rider:${updated._id}:loc`);
+  }
+  return updated;
 }
 
 /**
@@ -90,18 +105,13 @@ export async function riderAction(userId, shipmentId, action, body) {
       if (Number(body.codAmountPaise) !== due) throw new AppError('COD_AMOUNT', 'Collected cash must equal the amount due.', 400);
       shipment.cod = { amountPaise: due, collectedAt: new Date(), collectedBy: rider._id };
     }
+    // transitionShipment frees the rider as part of ending the trip.
     await transitionShipment(shipment, 'DELIVERED', 'rider', userId, '');
-    rider.availability = 'online';
-    rider.currentShipmentId = undefined;
-    await rider.save();
     if (order?.paymentMethod === 'COD') await Order.updateOne({ _id: order._id }, { paymentStatus: 'collected' });
   } else if (action === 'fail') {
     await transitionShipment(shipment, 'DELIVERY_FAILED', 'rider', userId, String(body.reason ?? ''));
     const order = await Order.findById(shipment.orderId).lean();
     if (order?.paymentMethod === 'COD') await User.updateOne({ _id: shipment.buyerId }, { $inc: { codStrikes: 1 } });
-    rider.availability = 'online';
-    rider.currentShipmentId = undefined;
-    await rider.save();
   }
   return shipment;
 }
@@ -111,16 +121,17 @@ export async function riderAction(userId, shipmentId, action, body) {
  * @param {string} riderId
  */
 export async function manualAssign(shipmentId, riderId) {
+  if (!mongoose.isValidObjectId(riderId) || !mongoose.isValidObjectId(shipmentId)) {
+    throw new AppError('NOT_FOUND', 'Rider or shipment not found.', 404);
+  }
   const rider = await Rider.findOne({ _id: riderId, status: 'approved' });
   const shipment = await Shipment.findById(shipmentId);
   if (!rider || !shipment) throw new AppError('NOT_FOUND', 'Rider or shipment not found.', 404);
-  shipment.riderId = rider._id;
-  shipment.assignment = { state: 'ASSIGNED', offers: shipment.assignment?.offers ?? [] };
-  rider.availability = 'busy';
-  rider.currentShipmentId = shipment._id;
-  await shipment.save();
-  await rider.save();
-  return shipment;
+  // Fails with 409 if the shipment already has a rider, is not assignable, or the rider is not free.
+  await claimShipmentForRider(rider._id, shipment._id);
+  await Shipment.updateOne({ _id: shipment._id }, { $set: { 'assignment.state': 'ASSIGNED' } });
+  emitRoom(`user:${rider.userId}`, 'rider:assigned', { shipmentId: String(shipment._id) });
+  return Shipment.findById(shipment._id);
 }
 
 export async function riderEarnings(userId) {
