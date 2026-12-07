@@ -3,8 +3,8 @@ import helmet from 'helmet';
 import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
-import morgan from 'morgan';
 import { env } from './config/env.js';
+import { accessLog, requestContext } from './middlewares/requestLog.js';
 import { uploadsDir } from './config/paths.js';
 import healthRoutes from './modules/health/routes.js';
 import authRoutes from './modules/auth/routes.js';
@@ -21,6 +21,8 @@ export function createApp() {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  app.use(requestContext);
+  app.use(accessLog);
   app.use(
     helmet({
       contentSecurityPolicy: {
@@ -54,10 +56,6 @@ export function createApp() {
     }
   });
   app.use(express.json({ limit: '1mb' }));
-
-  if (env.NODE_ENV === 'development') {
-    app.use(morgan('dev'));
-  }
 
   app.use('/uploads', express.static(uploadsDir));
   app.use('/api/v1/health', healthRoutes);

@@ -1,8 +1,9 @@
 import { Queue, Worker } from 'bullmq';
 import { createBullConnection } from '../config/redis.js';
-import { logger } from '../utils/logger.js';
+import { defaultJobOptions } from './queueDefaults.js';
+import { attachWorkerLogging } from './workerLogging.js';
 
-const queue = new Queue('payment-hold', { connection: createBullConnection() });
+const queue = new Queue('payment-hold', { connection: createBullConnection(), defaultJobOptions });
 
 /**
  * Release stock if the online payment is still unpaid when the hold ends.
@@ -26,8 +27,5 @@ export function startPaymentHoldWorker() {
     },
     { connection: createBullConnection() },
   );
-  worker.on('failed', (job, err) => {
-    logger.error({ err, jobId: job?.id }, 'payment hold job failed');
-  });
-  return worker;
+  return attachWorkerLogging(worker, 'payment-hold');
 }

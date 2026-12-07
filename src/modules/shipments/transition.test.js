@@ -12,7 +12,13 @@ const h = vi.hoisted(() => ({
   reverseDeliveryLedger: vi.fn(),
   enqueueAssignment: vi.fn(),
   logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
+  recordEvent: vi.fn(),
 }));
+
+vi.mock('../deliveryEvents/service.js', async () => {
+  const { EVENT } = await import('../deliveryEvents/types.js');
+  return { EVENT, recordEvent: h.recordEvent };
+});
 
 vi.mock('../../utils/logger.js', () => ({ logger: h.logger }));
 vi.mock('../audit/service.js', () => ({ writeAudit: vi.fn() }));
@@ -51,6 +57,7 @@ beforeEach(() => {
   h.postDeliveryLedger.mockResolvedValue(undefined);
   h.refundShipmentIfPaid.mockResolvedValue(null);
   h.enqueueAssignment.mockResolvedValue(undefined);
+  h.recordEvent.mockResolvedValue(undefined);
 });
 
 describe('transitionShipment', () => {
@@ -67,6 +74,21 @@ describe('transitionShipment', () => {
     expect(update.$push.timeline).toMatchObject({ status: 'DELIVERED', by: 'user1' });
     expect(result).toBe(fresh);
     expect(h.order.updateOne).toHaveBeenCalledWith({ _id: 'ord1' }, { status: 'COMPLETED' });
+  });
+
+  it('records a TRANSITION event on success and TRANSITION_REJECTED when it loses or is illegal', async () => {
+    h.shipment.findById.mockResolvedValue(saved('DELIVERED'));
+    await transitionShipment({ _id: 'ship1', orderId: 'ord1', status: 'PICKED_UP' }, 'DELIVERED', 'rider', 'user1');
+    expect(h.recordEvent).toHaveBeenCalledWith('TRANSITION', expect.objectContaining({ shipmentId: 'ship1', from: 'PICKED_UP', to: 'DELIVERED' }));
+
+    h.recordEvent.mockClear();
+    h.shipment.updateOne.mockResolvedValue({ modifiedCount: 0 });
+    await expect(transitionShipment({ _id: 'ship1', status: 'PICKED_UP' }, 'DELIVERED', 'rider', 'user1')).rejects.toBeTruthy();
+    expect(h.recordEvent).toHaveBeenCalledWith('TRANSITION_REJECTED', expect.objectContaining({ severity: 'warn' }));
+
+    h.recordEvent.mockClear();
+    await expect(transitionShipment({ _id: 'ship1', status: 'PLACED' }, 'DELIVERED', 'rider', 'user1')).rejects.toBeTruthy();
+    expect(h.recordEvent).toHaveBeenCalledWith('TRANSITION_REJECTED', expect.objectContaining({ meta: { reason: 'illegal' } }));
   });
 
   it('frees the rider, settles stock and posts the ledger on delivery', async () => {

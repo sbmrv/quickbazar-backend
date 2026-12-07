@@ -1,8 +1,10 @@
 import { Queue, Worker } from 'bullmq';
 import { createBullConnection } from '../config/redis.js';
 import { logger } from '../utils/logger.js';
+import { defaultJobOptions } from './queueDefaults.js';
+import { attachWorkerLogging } from './workerLogging.js';
 
-const queue = new Queue('stale-riders', { connection: createBullConnection() });
+const queue = new Queue('stale-riders', { connection: createBullConnection(), defaultJobOptions });
 
 export function startStaleRiderWorker() {
   const worker = new Worker(
@@ -13,7 +15,8 @@ export function startStaleRiderWorker() {
     },
     { connection: createBullConnection() },
   );
-  queue.add('sweep', {}, { repeat: { every: 60_000 }, jobId: 'stale-riders' }).catch(() => {});
-  worker.on('failed', (job, err) => logger.error({ err, jobId: job?.id }, 'stale rider job failed'));
-  return worker;
+  queue.add('sweep', {}, { repeat: { every: 60_000 }, jobId: 'stale-riders' }).catch((err) => {
+    logger.error({ err }, 'could not schedule the stale rider sweep');
+  });
+  return attachWorkerLogging(worker, 'stale-riders');
 }

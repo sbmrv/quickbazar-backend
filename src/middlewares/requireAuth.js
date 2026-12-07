@@ -1,4 +1,5 @@
 import { AppError } from '../utils/AppError.js';
+import { setContext } from '../utils/requestContext.js';
 import { User, toPublic } from '../modules/auth/model.js';
 import { ACCESS_COOKIE } from '../modules/auth/cookies.js';
 import { verifyAccessToken } from '../modules/auth/tokens.js';
@@ -20,6 +21,7 @@ export async function requireAuth(req, _res, next) {
       throw new AppError('UNAUTHENTICATED', 'Sign in required.', 401);
     }
     req.user = toPublic(user);
+    setContext({ userId: req.user.id });
     next();
   } catch (err) {
     next(err instanceof AppError ? err : new AppError('UNAUTHENTICATED', 'Sign in required.', 401));

@@ -1,11 +1,10 @@
 import { Queue, Worker } from 'bullmq';
 import { createBullConnection } from '../config/redis.js';
 import { logger } from '../utils/logger.js';
+import { defaultJobOptions } from './queueDefaults.js';
+import { attachWorkerLogging } from './workerLogging.js';
 
-const queue = new Queue('reconcile', {
-  connection: createBullConnection(),
-  defaultJobOptions: { removeOnComplete: true, removeOnFail: 1000 },
-});
+const queue = new Queue('reconcile', { connection: createBullConnection(), defaultJobOptions });
 
 /**
  * Repair money steps that a crash or an outage left undone. Every step is idempotent, so running
@@ -25,6 +24,5 @@ export function startReconcileWorker() {
   queue.add('sweep', {}, { repeat: { every: 5 * 60_000 }, jobId: 'reconcile' }).catch((err) => {
     logger.error({ err }, 'could not schedule the reconcile job');
   });
-  worker.on('failed', (job, err) => logger.error({ err, jobId: job?.id }, 'reconcile job failed'));
-  return worker;
+  return attachWorkerLogging(worker, 'reconcile');
 }

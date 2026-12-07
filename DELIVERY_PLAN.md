@@ -46,7 +46,15 @@ Also fixed while doing this:
 - **The rider API returned the delivery OTP and pickup code.** Rider responses now use a view without them (`toShipmentView(..., 'rider')`), so a rider can no longer read the OTP from the API and skip the customer.
 - **Seller payouts were under-paid.** `createPayoutBatch` subtracted paid payouts a second time even though the ledger balance already excludes them. It now holds back only payouts still pending or approved.
 
-Still to do for money safety: item 0.2, a DB-backed integration run of the refund and ledger transactions (these use Mongo transactions and were tested with mocks only), and the Phase 1 event log.
+Still to do for money safety: item 0.2 and a DB-backed integration run of the refund and ledger transactions (these use Mongo transactions and were tested with mocks only).
+
+### Phase 1 and 2.1 status (branch `udit-fix`)
+
+| # | Status | Notes |
+|---|--------|-------|
+| 1.1 | Partly done | `DeliveryEvent` model, `recordEvent` (never throws, secrets scrubbed), and admin endpoints `GET /admin/shipments/:id/events` and `GET /admin/delivery-events`. Events are recorded for shipment transitions (and rejected ones), failed follow-up steps, and assignment offers/timeouts/exhaustion. **Not yet wired:** rider claim/release, OTP/code failures, COD events, refund and ledger events, late capture, reconcile actions. |
+| 1.2 | Done | `X-Request-Id` on every response, one access-log line per request (route pattern only, no query strings), log redaction for OTPs, codes, tokens, auth headers and phones. The request id and user id are attached to every log line and event. morgan removed. |
+| 2.1 | Done | All queues retry 5 times with exponential backoff. Workers log failures, record `JOB_FAILED` after the last retry and `JOB_STALLED` on stalls, and have an `error` listener. |
 
 ## Phase 1: Logging and observability (do alongside Phase 0)
 

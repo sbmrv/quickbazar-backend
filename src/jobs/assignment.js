@@ -1,7 +1,8 @@
 import { Queue, Worker } from 'bullmq';
 import { createBullConnection, getRedis } from '../config/redis.js';
 import { AppError } from '../utils/AppError.js';
-import { logger } from '../utils/logger.js';
+import { recordEvent } from '../modules/deliveryEvents/service.js';
+import { EVENT } from '../modules/deliveryEvents/types.js';
 import { notifyUser } from '../modules/notifications/service.js';
 import { Shipment } from '../modules/orders/model.js';
 import { ASSIGNABLE_STATUSES, claimShipmentForRider } from '../modules/riders/claim.js';
@@ -10,14 +11,13 @@ import { Rider } from '../modules/riders/model.js';
 import { getSetting } from '../modules/settings/service.js';
 import { Store } from '../modules/stores/model.js';
 import { emitRoom } from '../sockets/hub.js';
+import { defaultJobOptions } from './queueDefaults.js';
+import { attachWorkerLogging } from './workerLogging.js';
 
-// Job ids dedupe only while a job exists. Without removeOnComplete a finished job keeps its id
-// forever, so a later step with the same id (for example step 1 after a rejection restarts the
-// search) was silently dropped and the shipment stalled.
-const queue = new Queue('assignment', {
-  connection: createBullConnection(),
-  defaultJobOptions: { removeOnComplete: true, removeOnFail: 1000 },
-});
+// The shared defaults include removeOnComplete: job ids dedupe only while a job exists, so a
+// finished job that kept its id would silently drop a later step with the same id (for example
+// step 1 after a rejection restarts the search) and the shipment would stall.
+const queue = new Queue('assignment', { connection: createBullConnection(), defaultJobOptions });
 
 /**
  * @param {string} shipmentId
@@ -35,8 +35,7 @@ export function startAssignmentWorker() {
     },
     { connection: createBullConnection() },
   );
-  worker.on('failed', (job, err) => logger.error({ err, jobId: job?.id }, 'assignment job failed'));
-  return worker;
+  return attachWorkerLogging(worker, 'assignment');
 }
 
 /**
@@ -51,6 +50,12 @@ async function offerNext(data) {
     shipment.assignment = { ...(shipment.assignment ?? {}), state: 'UNASSIGNED' };
     await shipment.save();
     emitRoom('admin:ops', 'shipment:status', { shipmentId: String(shipment._id), status: 'UNASSIGNED' });
+    await recordEvent(EVENT.ASSIGNMENT_EXHAUSTED, {
+      severity: 'error',
+      shipmentId: shipment._id,
+      orderId: shipment.orderId,
+      meta: { offers: shipment.assignment?.offers?.length ?? 0 },
+    });
     return;
   }
   const store = await Store.findById(shipment.storeId).lean();
@@ -93,6 +98,12 @@ async function offerNext(data) {
     expiresAt: expiresAt.toISOString(),
     earningPaise: settings.basePayPaise + Math.round(shipment.distanceKm * settings.perKmPaise),
   });
+  await recordEvent(EVENT.OFFER_SENT, {
+    shipmentId: shipment._id,
+    orderId: shipment.orderId,
+    riderId: chosen._id,
+    meta: { step: data.step, radiusKm: steps[data.step] },
+  });
   await queue.add(
     'expire',
     { shipmentId: data.shipmentId, riderId: String(chosen._id), step: data.step },
@@ -113,6 +124,7 @@ async function expireOffer(data) {
   shipment.assignment = { state: 'OFFERED', offers };
   shipment.markModified('assignment');
   await shipment.save();
+  await recordEvent(EVENT.OFFER_TIMEOUT, { severity: 'warn', shipmentId: shipment._id, orderId: shipment.orderId, riderId: data.riderId });
   const rider = await Rider.findById(data.riderId).lean();
   if (rider) emitRoom(`user:${rider.userId}`, 'rider:offer:expired', { shipmentId: data.shipmentId });
   await notifyUser(rider?.userId, { title: 'Offer expired', body: 'Looking for another rider.', refType: 'shipment', refId: data.shipmentId }).catch(() => {});
@@ -143,6 +155,7 @@ export async function respondToOffer(userId, shipmentId, accept) {
         offer.response = 'expired';
         shipment.markModified('assignment');
         await shipment.save();
+        await recordEvent(EVENT.OFFER_GONE, { severity: 'warn', shipmentId: shipment._id, orderId: shipment.orderId, riderId: rider._id });
         throw new AppError('OFFER_GONE', 'This offer is no longer available.', 409);
       }
       throw err;
@@ -156,6 +169,12 @@ export async function respondToOffer(userId, shipmentId, accept) {
   }
   shipment.markModified('assignment');
   await shipment.save();
+  await recordEvent(accept ? EVENT.OFFER_ACCEPTED : EVENT.OFFER_REJECTED, {
+    shipmentId: shipment._id,
+    orderId: shipment.orderId,
+    riderId: rider._id,
+    actor: { kind: 'rider', id: String(userId) },
+  });
   if (!accept) {
     await queue.add('offer', { shipmentId, step: 0, cursor: 0 }, { jobId: `assign:${shipmentId}:reject:${rider._id}` });
   }

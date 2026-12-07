@@ -10,6 +10,7 @@ import { Shipment } from '../orders/model.js';
 import { refundShipmentIfPaid } from '../payments/refunds.js';
 import { releaseRider } from '../riders/claim.js';
 import { logger } from '../../utils/logger.js';
+import { EVENT, recordEvent } from '../deliveryEvents/service.js';
 
 /** Statuses that end a rider's trip, whoever triggers them (rider, buyer, seller, admin or system). */
 const RELEASES_RIDER = ['DELIVERED', 'DELIVERY_FAILED', 'CANCELLED', 'REJECTED'];
@@ -20,8 +21,16 @@ const RELEASES_RIDER = ['DELIVERED', 'DELIVERY_FAILED', 'CANCELLED', 'REJECTED']
  * @param {string} label
  * @param {Record<string, unknown>} context
  */
-const logFailure = (label, context) => (err) => {
+const logFailure = (label, context, type = EVENT.FOLLOW_UP_FAILED) => (err) => {
   logger.error({ err, ...context }, label);
+  return recordEvent(type, {
+    severity: 'error',
+    shipmentId: context.shipmentId,
+    orderId: context.orderId,
+    from: context.from,
+    to: context.to,
+    meta: { step: label, error: err?.message },
+  });
 };
 
 /**
@@ -93,7 +102,9 @@ async function broadcast(shipment, title, body) {
  * @param {Record<string, unknown>} [extra] extra fields to save in the same write, such as `cod`
  */
 export async function transitionShipment(shipment, to, actor, by, note = '', extra = {}) {
+  const eventBase = { shipmentId: shipment._id, orderId: shipment.orderId, from: shipment.status, to, actor: { kind: actor, id: by } };
   if (!canTransition(shipment.status, to, actor)) {
+    await recordEvent(EVENT.TRANSITION_REJECTED, { ...eventBase, severity: 'warn', meta: { reason: 'illegal' } });
     throw new AppError('ILLEGAL_TRANSITION', `Cannot move this shipment from ${shipment.status} to ${to}.`, 409);
   }
   const previous = shipment.status;
@@ -105,10 +116,12 @@ export async function transitionShipment(shipment, to, actor, by, note = '', ext
     { $set: set, $push: { timeline: { status: to, at: new Date(), by, note } } },
   );
   if (moved.modifiedCount !== 1) {
+    await recordEvent(EVENT.TRANSITION_REJECTED, { ...eventBase, severity: 'warn', meta: { reason: 'lost race' } });
     throw new AppError('ILLEGAL_TRANSITION', 'This shipment was just updated by someone else. Refresh and try again.', 409);
   }
   const current = (await Shipment.findById(shipment._id)) ?? shipment;
   const context = { shipmentId: String(current._id), orderId: String(current.orderId), from: previous, to };
+  await recordEvent(EVENT.TRANSITION, { ...eventBase, from: previous, riderId: current.riderId, sellerId: current.sellerId, meta: { note } });
   if (RELEASES_RIDER.includes(to)) await releaseRider(current.riderId, current._id);
 
   const restockFrom = ['PLACED', 'ACCEPTED', 'PACKING', 'PAYMENT_PENDING'];

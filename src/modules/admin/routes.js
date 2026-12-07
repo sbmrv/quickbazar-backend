@@ -5,6 +5,8 @@ import { requireRole } from '../../middlewares/requireRole.js';
 import { validate } from '../../middlewares/validate.js';
 import { listAuditHandler } from '../audit/controller.js';
 import { listAuditSchema } from '../audit/validation.js';
+import { listRecentEvents, listShipmentEvents } from '../deliveryEvents/service.js';
+import { recentEventsSchema, shipmentEventsSchema } from '../deliveryEvents/validation.js';
 import {
   adminCategories,
   createCategoryHandler,
@@ -71,6 +73,14 @@ router.get('/settings', listSettingsHandler);
 router.put('/settings/:key', validate(updateSettingSchema), updateSettingHandler);
 
 router.get('/audit-logs', validate(listAuditSchema), listAuditHandler);
+router.get('/shipments/:id/events', validate(shipmentEventsSchema), async (req, res) => {
+  const { sendOk } = await import('../../utils/apiResponse.js');
+  sendOk(res, await listShipmentEvents(req.validated.params.id));
+});
+router.get('/delivery-events', validate(recentEventsSchema), async (req, res) => {
+  const { sendOk } = await import('../../utils/apiResponse.js');
+  sendOk(res, await listRecentEvents(req.validated.query));
+});
 router.post('/uploads', uploadImage, uploadImageHandler);
 
 router.get('/sellers', validate(listSellersSchema), listSellersHandler);
