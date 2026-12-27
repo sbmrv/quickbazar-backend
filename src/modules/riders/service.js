@@ -9,7 +9,9 @@ import { toShipmentView, transitionShipment } from '../shipments/service.js';
 import { balancePaise } from '../ledger/service.js';
 import { respondToOffer } from '../../jobs/assignment.js';
 import { EVENT, recordEvent } from '../deliveryEvents/service.js';
+import { Store } from '../stores/model.js';
 import { claimShipmentForRider } from './claim.js';
+import { checkHandoverPlace } from './geofence.js';
 import { riderGeoKey } from './geoKey.js';
 import { verifyHandoverCode } from './handover.js';
 import { Rider } from './model.js';
@@ -138,7 +140,10 @@ export async function riderAction(userId, shipmentId, action, body) {
   }
   if (action === 'pickup') {
     await verifyHandoverCode(shipment, 'pickup', body.code, base);
-    return done(await transitionShipment(shipment, 'PICKED_UP', 'rider', userId, ''));
+    const picked = await transitionShipment(shipment, 'PICKED_UP', 'rider', userId, '');
+    const store = await Store.findById(shipment.storeId).select('location').lean();
+    await checkHandoverPlace('pickup', store?.location?.coordinates, base);
+    return done(picked);
   }
   if (action === 'arrived') {
     return done(await transitionShipment(shipment, 'ARRIVED', 'rider', userId, ''));
@@ -162,6 +167,7 @@ export async function riderAction(userId, shipmentId, action, body) {
       await Order.updateOne({ _id: order._id }, { paymentStatus: 'collected' });
       await recordEvent(EVENT.COD_COLLECTED, { ...base, meta: { amountPaise: extra.cod.amountPaise } });
     }
+    await checkHandoverPlace('deliver', order?.addressSnapshot?.location?.coordinates, base);
     return done(delivered);
   }
   // action === 'fail'

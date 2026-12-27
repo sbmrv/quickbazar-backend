@@ -15,6 +15,13 @@ export const locationSchema = z.object({
   ts: z.number().int().positive().nullish(),
 });
 
+/** Points buffered on the phone, sent over HTTP when the socket was down. */
+export const locationBatchSchema = z.object({
+  body: z.object({ points: z.array(locationSchema.extend({ ts: z.number().int().positive() })).min(1).max(50) }).strict(),
+  query: empty,
+  params: empty,
+});
+
 export const applySchema = z.object({
   body: z
     .object({

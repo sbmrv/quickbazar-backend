@@ -126,7 +126,7 @@ export async function placeOrder({ method = 'COD', shops = 1, paid = method === 
   const order = await Order.create({
     orderNumber: `QB${n}`,
     buyerId: buyer._id,
-    addressSnapshot: { line1: 'Buyer street' },
+    addressSnapshot: { line1: 'Buyer street', location: { type: 'Point', coordinates: [STORE_POINT.lng, STORE_POINT.lat] } },
     pricing: { itemTotal: ITEM_PRICE * QTY * shops, deliveryFee: DELIVERY_FEE * shops, handlingFee: 0, smallCartFee: 0, codFee: 0, grandTotal: total },
     paymentMethod: method,
     paymentStatus: paid ? 'paid' : 'pending',

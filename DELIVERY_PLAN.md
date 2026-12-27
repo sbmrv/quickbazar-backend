@@ -66,9 +66,9 @@ Refund, ledger and remittance transactions are covered by the scenario suite aga
 | 2.3 Reconcilers | Partly done | Ledger posts, failed refunds and missing cancellation refunds (last 7 days). Restock and notification reconcilers are not built: there is no record of what already ran. |
 | 2.4 Redis loss | Partly done | The watchdog recovers lost jobs. Persistence and failover are a deployment choice. |
 | 3 Failure flows | Started | Rider can `release` before pickup. **Waiting on you:** failed-delivery refund, return to store, seller cancel after accept, COD cap. |
-| 4 Rider app | Started | 5-attempt limit on pickup code and OTP, pending offer in `GET /rider/current`, `rider:trip:cancelled`, optional `Idempotency-Key` on rider actions. Not built: batch location, push (needs a provider), proof of delivery, geofences. |
+| 4 Rider app | Mostly done | 5-attempt limit on pickup code and OTP, pending offer in `GET /rider/current`, `rider:trip:cancelled`, optional `Idempotency-Key` on rider actions, `POST /rider/location` for buffered points, and a `HANDOVER_FAR` event when pickup or delivery is over 250 m from the shop or door (it does not block). Not built: push (needs a provider), proof of delivery, blocking geofence with ops override. |
 | 5 Ops tooling | Started | `GET /admin/ops/stuck`, `POST /admin/shipments/:id/unassign-rider` and `/reset-codes`. Runbooks are not written. |
-| 6 Testing | Mostly done | Unit tests, indexes and 40 end-to-end scenarios against a real MongoDB replica set, Redis and BullMQ (`test-delivery.cmd` or `npm run test:delivery`). A GitHub workflow runs lint and all tests on pull requests; it has not run yet. Not built: checkout in the scenarios, fault injection, load test. |
+| 6 Testing | Mostly done | Unit tests, indexes and 43 end-to-end scenarios against a real MongoDB replica set, Redis and BullMQ (`test-delivery.cmd` or `npm run test:delivery`). A GitHub workflow runs lint and all tests on pull requests; it has not run yet. Not built: checkout in the scenarios, fault injection, load test. |
 
 Before deploying: the new unique index fails to build if a rider already holds two active shipments, and an existing `DeliveryEvent` expiry index must be dropped first.
 

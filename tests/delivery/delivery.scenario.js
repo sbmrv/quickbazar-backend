@@ -18,6 +18,7 @@ const { age, get, makeRider, offerFor, ok, placeOrder, post, reload, riderDoes, 
 
 const { runReconcile } = await import('../../src/jobs/reconcile.js');
 const { DeliveryEvent } = await import('../../src/modules/deliveryEvents/model.js');
+const { RiderLocationLog } = await import('../../src/modules/riders/model.js');
 const { LedgerEntry } = await import('../../src/modules/ledger/model.js');
 const { balancePaise, recordRemittance } = await import('../../src/modules/ledger/service.js');
 const { Order, Payment, Shipment } = await import('../../src/modules/orders/model.js');
@@ -329,6 +330,42 @@ describe('handover mistakes', () => {
     await offerFor(world.shipment, who);
     await riderDoes(who, world, 'accept');
     expect((await riderDoes(who, world, 'pickup', { code: PICKUP_CODE })).status).toBe(409);
+  });
+});
+
+describe('location', () => {
+  const at = (ts, offsetLat = 0) => ({ lat: h.STORE_POINT.lat + offsetLat, lng: h.STORE_POINT.lng, ts });
+  const farEvents = () => DeliveryEvent.find({ type: 'HANDOVER_FAR' }).lean();
+
+  it('takes points buffered while offline, once, and only the newest moves the rider', async () => {
+    const world = await placeOrder();
+    const who = await makeRider();
+    await toPickedUp(world, who);
+    const now = Date.now();
+    const points = [at(now - 120_000), at(now - 90_000), at(now - 1000)];
+    const first = await ok(who.user, '/rider/location', { points });
+    expect(first).toEqual({ live: true, stored: 2 });
+    const count = await RiderLocationLog.countDocuments();
+    expect((await ok(who.user, '/rider/location', { points })).stored).toBe(0);
+    expect(await RiderLocationLog.countDocuments()).toBe(count);
+  });
+
+  it('notes a handover made far from the shop or door, without blocking it', async () => {
+    const world = await placeOrder();
+    const who = await makeRider();
+    await toReady(world, who);
+    await ok(who.user, '/rider/location', { points: [at(Date.now(), 0.01)] });
+    expect((await riderDoes(who, world, 'pickup', { code: PICKUP_CODE })).status).toBe(200);
+    expect((await deliver(who, world, { codAmountPaise: SHIPMENT_TOTAL })).status).toBe(200);
+    expect((await farEvents()).map((e) => e.meta.step).sort()).toEqual(['deliver', 'pickup']);
+  });
+
+  it('notes nothing for a handover in the right place', async () => {
+    const world = await placeOrder();
+    const who = await makeRider();
+    await toPickedUp(world, who);
+    await deliver(who, world, { codAmountPaise: SHIPMENT_TOTAL });
+    expect(await farEvents()).toEqual([]);
   });
 });
 

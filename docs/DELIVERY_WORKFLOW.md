@@ -182,6 +182,8 @@ flowchart TD
 
 Repeating a step that already happened (a double tap on a weak network) returns success and changes nothing, including accepting an offer already accepted. The app can also send an `Idempotency-Key` header (8 to 128 characters, a new one for each attempt the rider makes, the same one for automatic resends). A resend then gets the first answer back, so a wrong code counts once. While the first is still running the resend gets `409 REQUEST_IN_PROGRESS`.
 
+When the socket is down the app can send buffered points to `POST /api/v1/rider/location` (up to 50, none older than 15 minutes). A pickup or delivery more than 250 m from the shop or door goes through and is logged as `HANDOVER_FAR` for ops to review.
+
 ## 8. Cancellation, refunds and stock
 
 The buyer can cancel while the shipment is `PLACED` or `ACCEPTED`. Admin can cancel at any point.
@@ -259,6 +261,7 @@ Each group is covered by [the delivery scenarios](../tests/delivery/delivery.sce
 | Cancellation | buyer before acceptance, buyer too late, admin before pickup, admin after pickup (seller or admin restocks) |
 | Rider search | rejects, ignores, nobody around, two riders at once, releases, lost search, admin unassigns |
 | Handover | wrong code, OTP or cash, lock after 5, double tap, retried accept, resent request with the same key, step out of order |
+| Location | buffered points sent twice, handover far away, handover in the right place |
 | Failed delivery | online refund and later restock, COD, wrong shop refused, gateway down |
 | Returns | approved return |
 | Money | missing ledger and refund repaired, remittance limit |
@@ -269,4 +272,4 @@ Not covered by a scenario: checkout itself, a rejected return, sockets, and the 
 ## 12. Not built yet
 
 - **Waiting on a decision:** seller cancel after accepting, cash limit per rider, restocking after a customer return, alert channel, log service, push provider.
-- **To build:** return-to-store trip for the rider, no-show timer, rider SOS, push notifications, delivery photo, location checks, batched location updates, automatic reassignment of late riders.
+- **To build:** return-to-store trip for the rider, no-show timer, rider SOS, push notifications, delivery photo, blocking location checks, automatic reassignment of late riders.
