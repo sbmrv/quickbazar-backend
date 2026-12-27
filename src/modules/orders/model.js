@@ -61,8 +61,29 @@ const shipmentSchema = new mongoose.Schema(
     cod: { type: mongoose.Schema.Types.Mixed, default: {} },
     cancelReason: { type: String, default: '' },
     deliveredAt: { type: Date },
+    /** When the seller confirmed that goods from a failed delivery were back; they are restocked then. */
+    goodsReturnedAt: { type: Date },
+    /** Wrong-code protection for the pickup and delivery handovers. */
+    codeAttempts: { pickup: { type: Number, default: 0 }, otp: { type: Number, default: 0 } },
+    /** Alerts already raised and searches restarted by the watchdog. */
+    watchdog: { retries: { type: Number, default: 0 }, alerted: { type: [String], default: [] } },
   },
   { timestamps: true },
+);
+
+shipmentSchema.index({ status: 1, updatedAt: 1 });
+shipmentSchema.index({ riderId: 1, status: 1 });
+// One rider can never hold two active shipments, even if application code has a bug.
+shipmentSchema.index(
+  { riderId: 1 },
+  {
+    name: 'one_active_shipment_per_rider',
+    unique: true,
+    partialFilterExpression: {
+      riderId: { $type: 'objectId' },
+      status: { $in: ['ACCEPTED', 'PACKING', 'READY_FOR_PICKUP', 'PICKED_UP', 'ARRIVED'] },
+    },
+  },
 );
 
 export const Shipment = mongoose.model('Shipment', shipmentSchema);

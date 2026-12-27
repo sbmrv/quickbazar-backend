@@ -5,6 +5,7 @@ const riderFind = vi.fn();
 const shipmentUpdate = vi.fn();
 const shipmentFindById = vi.fn();
 
+vi.mock('../deliveryEvents/service.js', async () => ({ EVENT: (await import('../deliveryEvents/types.js')).EVENT, recordEvent: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('./model.js', () => ({
   Rider: { updateOne: (...args) => riderUpdate(...args), find: (...args) => riderFind(...args) },
 }));

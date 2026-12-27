@@ -1,7 +1,9 @@
+import mongoose from 'mongoose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
-  shipment: { updateOne: vi.fn(), findById: vi.fn(), find: vi.fn() },
+  shipment: { updateOne: vi.fn(), findById: vi.fn(), findOne: vi.fn(), find: vi.fn() },
+  seller: { findById: vi.fn(), findOne: vi.fn() },
   order: { updateOne: vi.fn() },
   restockLine: vi.fn(),
   settleLine: vi.fn(),
@@ -25,16 +27,17 @@ vi.mock('../audit/service.js', () => ({ writeAudit: vi.fn() }));
 vi.mock('../cart/service.js', () => ({ restockLine: h.restockLine, settleLine: h.settleLine }));
 vi.mock('../notifications/service.js', () => ({ notifyUser: h.notifyUser }));
 vi.mock('../orders/model.js', () => ({ Shipment: h.shipment, Order: h.order }));
-vi.mock('../sellers/model.js', () => ({ Seller: { findById: vi.fn() } }));
+vi.mock('../sellers/model.js', () => ({ Seller: h.seller }));
 vi.mock('../../sockets/hub.js', () => ({ emitRoom: vi.fn() }));
 vi.mock('../payments/refunds.js', () => ({ refundShipmentIfPaid: h.refundShipmentIfPaid }));
+vi.mock('../riders/model.js', () => ({ Rider: { findById: () => ({ select: () => ({ lean: async () => ({ userId: 'user9' }) }) }) } }));
 vi.mock('../riders/claim.js', () => ({ releaseRider: h.releaseRider }));
 vi.mock('../ledger/service.js', () => ({ postDeliveryLedger: h.postDeliveryLedger, reverseDeliveryLedger: h.reverseDeliveryLedger }));
 vi.mock('../settings/service.js', () => ({ getSetting: vi.fn() }));
 vi.mock('../../jobs/sellerAccept.js', () => ({ scheduleSellerAccept: vi.fn() }));
 vi.mock('../../jobs/assignment.js', () => ({ enqueueAssignment: h.enqueueAssignment }));
 
-const { transitionShipment, toShipmentView } = await import('./service.js');
+const { markGoodsReturned, transitionShipment, toShipmentView } = await import('./service.js');
 
 const saved = (status, extra = {}) => ({
   _id: 'ship1',
@@ -74,6 +77,15 @@ describe('transitionShipment', () => {
     expect(update.$push.timeline).toMatchObject({ status: 'DELIVERED', by: 'user1' });
     expect(result).toBe(fresh);
     expect(h.order.updateOne).toHaveBeenCalledWith({ _id: 'ord1' }, { status: 'COMPLETED' });
+  });
+
+  it('refunds a failed delivery in full for that shipment, without restocking', async () => {
+    const failed = saved('DELIVERY_FAILED');
+    h.shipment.findById.mockResolvedValue(failed);
+    await transitionShipment({ _id: 'ship1', status: 'PICKED_UP' }, 'DELIVERY_FAILED', 'rider', 'user1', 'Customer unreachable');
+    expect(h.refundShipmentIfPaid).toHaveBeenCalledWith(failed, 'Customer unreachable');
+    expect(h.restockLine).not.toHaveBeenCalled();
+    expect(h.reverseDeliveryLedger).not.toHaveBeenCalled();
   });
 
   it('records a TRANSITION event on success and TRANSITION_REJECTED when it loses or is illegal', async () => {
@@ -167,5 +179,35 @@ describe('toShipmentView', () => {
     expect(toShipmentView(full, 'seller').pickupCode).toBe('1111');
     expect(toShipmentView(full, 'seller').deliveryOtp).toBeUndefined();
     expect(toShipmentView(full, 'buyer').codAmountPaise).toBeUndefined();
+  });
+});
+
+describe('markGoodsReturned', () => {
+  const session = { withTransaction: async (work) => work(), endSession: vi.fn() };
+  const id = 'a'.repeat(24);
+
+  beforeEach(() => {
+    vi.spyOn(mongoose, 'startSession').mockResolvedValue(session);
+    h.seller.findOne.mockReturnValue({ lean: async () => ({ _id: 'sel1' }) });
+    h.shipment.findById.mockResolvedValue(saved('DELIVERY_FAILED'));
+  });
+
+  it('restocks once the seller confirms, inside one transaction', async () => {
+    h.shipment.findOne.mockResolvedValue(saved('DELIVERY_FAILED'));
+    await markGoodsReturned('user1', id);
+    expect(h.restockLine).toHaveBeenCalledWith(session, { productId: 'p1', sku: 's1', qty: 2 });
+  });
+
+  it('does not restock a second time', async () => {
+    h.shipment.findOne.mockResolvedValue(saved('DELIVERY_FAILED'));
+    h.shipment.updateOne.mockResolvedValue({ modifiedCount: 0 });
+    await markGoodsReturned('user1', id);
+    expect(h.restockLine).not.toHaveBeenCalled();
+  });
+
+  it('refuses a shipment that did not fail delivery', async () => {
+    h.shipment.findOne.mockResolvedValue(saved('PICKED_UP'));
+    await expect(markGoodsReturned('user1', id)).rejects.toMatchObject({ code: 'NOTHING_TO_RETURN' });
+    expect(h.restockLine).not.toHaveBeenCalled();
   });
 });

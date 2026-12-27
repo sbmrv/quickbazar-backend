@@ -34,6 +34,8 @@ const envSchema = z.object({
   CLOUDINARY_API_KEY: optionalString,
   CLOUDINARY_API_SECRET: optionalString,
   GEOCODER: z.enum(['nominatim', 'google', 'mapbox', 'ola']).default('nominatim'),
+  /** Set to expose GET /metrics to a scraper that sends it as a bearer token. */
+  METRICS_TOKEN: z.preprocess(blankToUndefined, z.string().min(16).optional()),
   NOMINATIM_USER_AGENT: z.string().min(1).default('quickbazaar-dev (dev@localhost)'),
 });
 

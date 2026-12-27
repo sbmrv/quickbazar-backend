@@ -2,6 +2,7 @@ import { EVENT } from '../modules/deliveryEvents/types.js';
 import { recordEvent } from '../modules/deliveryEvents/service.js';
 import { logger } from '../utils/logger.js';
 import { reportError } from '../utils/reportError.js';
+import { registerJob } from './registry.js';
 
 /**
  * Wire logging and alerts onto a BullMQ worker.
@@ -16,6 +17,8 @@ import { reportError } from '../utils/reportError.js';
  * @param {string} queueName
  */
 export function attachWorkerLogging(worker, queueName) {
+  registerJob(queueName, { worker });
+
   worker.on('failed', (job, err) => {
     const attempts = job?.opts?.attempts ?? 1;
     const made = job?.attemptsMade ?? attempts;

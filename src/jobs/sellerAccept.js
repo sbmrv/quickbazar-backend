@@ -2,9 +2,11 @@ import { Queue, Worker } from 'bullmq';
 import { createBullConnection } from '../config/redis.js';
 import { timeoutReject } from '../modules/shipments/service.js';
 import { defaultJobOptions } from './queueDefaults.js';
+import { registerJob } from './registry.js';
 import { attachWorkerLogging } from './workerLogging.js';
 
 const queue = new Queue('seller-accept', { connection: createBullConnection(), defaultJobOptions });
+registerJob('seller-accept', { queue });
 
 /**
  * @param {string} shipmentId

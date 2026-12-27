@@ -2,9 +2,11 @@ import { Queue, Worker } from 'bullmq';
 import { createBullConnection } from '../config/redis.js';
 import { logger } from '../utils/logger.js';
 import { defaultJobOptions } from './queueDefaults.js';
+import { registerJob } from './registry.js';
 import { attachWorkerLogging } from './workerLogging.js';
 
 const queue = new Queue('stale-riders', { connection: createBullConnection(), defaultJobOptions });
+registerJob('stale-riders', { queue });
 
 export function startStaleRiderWorker() {
   const worker = new Worker(

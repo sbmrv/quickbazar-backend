@@ -2,9 +2,11 @@ import { Queue, Worker } from 'bullmq';
 import { createBullConnection } from '../config/redis.js';
 import { logger } from '../utils/logger.js';
 import { defaultJobOptions } from './queueDefaults.js';
+import { registerJob } from './registry.js';
 import { attachWorkerLogging } from './workerLogging.js';
 
 const queue = new Queue('reconcile', { connection: createBullConnection(), defaultJobOptions });
+registerJob('reconcile', { queue });
 
 /**
  * Repair money steps that a crash or an outage left undone. Every step is idempotent, so running
@@ -12,11 +14,12 @@ const queue = new Queue('reconcile', { connection: createBullConnection(), defau
  */
 export async function runReconcile() {
   const { reconcileDeliveryLedgers } = await import('../modules/ledger/service.js');
-  const { retryFailedRefunds } = await import('../modules/payments/refunds.js');
+  const { reconcileCancelledRefunds, retryFailedRefunds } = await import('../modules/payments/refunds.js');
   const ledgers = await reconcileDeliveryLedgers();
   const refunds = await retryFailedRefunds();
-  if (ledgers.posted > 0 || refunds.retried > 0) logger.warn({ ledgers, refunds }, 'reconcile repaired money steps');
-  return { ledgers, refunds };
+  const missing = await reconcileCancelledRefunds();
+  if (ledgers.posted > 0 || refunds.retried > 0 || missing.repaired > 0) logger.warn({ ledgers, refunds, missing }, 'reconcile repaired money steps');
+  return { ledgers, refunds, missing };
 }
 
 export function startReconcileWorker() {

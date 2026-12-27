@@ -11,7 +11,9 @@ import { respondToOffer } from '../../jobs/assignment.js';
 import { EVENT, recordEvent } from '../deliveryEvents/service.js';
 import { claimShipmentForRider } from './claim.js';
 import { riderGeoKey } from './geoKey.js';
+import { verifyHandoverCode } from './handover.js';
 import { Rider } from './model.js';
+import { unassignRider } from './unassign.js';
 
 /**
  * @param {string} userId
@@ -88,7 +90,19 @@ export async function currentTrip(userId) {
   const rider = await Rider.findOne({ userId }).lean();
   if (!rider) return null;
   const shipment = rider.currentShipmentId ? await Shipment.findById(rider.currentShipmentId).lean() : null;
-  return { rider, shipment: shipment ? toShipmentView(shipment, 'rider') : null };
+  // After a reconnect the app also needs any offer still waiting for an answer.
+  const offered = shipment
+    ? null
+    : await Shipment.findOne({
+        riderId: null,
+        'assignment.offers': { $elemMatch: { riderId: rider._id, response: 'pending', expiresAt: { $gt: new Date() } } },
+      }).lean();
+  const offer = offered?.assignment.offers.find((row) => String(row.riderId) === String(rider._id) && row.response === 'pending');
+  return {
+    rider,
+    shipment: shipment ? toShipmentView(shipment, 'rider') : null,
+    offer: offer ? { shipmentId: String(offered._id), storeId: String(offered.storeId), distanceKm: offered.distanceKm, expiresAt: offer.expiresAt } : null,
+  };
 }
 
 /**
@@ -106,6 +120,11 @@ export async function riderAction(userId, shipmentId, action, body) {
     return toShipmentView(await respondToOffer(userId, shipmentId, action === 'accept'), 'rider');
   }
   const shipment = await Shipment.findOne({ _id: shipmentId, riderId: rider._id });
+  if (!shipment && action === 'release') {
+    // A retried release: the rider is already off the shipment, so say so instead of failing.
+    const released = await Shipment.findOne({ _id: shipmentId, 'assignment.offers': { $elemMatch: { riderId: rider._id, response: 'released' } } });
+    if (released) return toShipmentView(released, 'rider');
+  }
   if (!shipment) throw new AppError('NOT_FOUND', 'Shipment not found.', 404);
   const done = (moved) => toShipmentView(moved, 'rider');
   const base = { shipmentId: shipment._id, orderId: shipment.orderId, riderId: rider._id, actor: { kind: 'rider', id: String(userId) } };
@@ -113,21 +132,19 @@ export async function riderAction(userId, shipmentId, action, body) {
   const replay = { pickup: 'PICKED_UP', arrived: 'ARRIVED', deliver: 'DELIVERED', fail: 'DELIVERY_FAILED' }[action];
   if (shipment.status === replay) return done(shipment);
 
+  if (action === 'release') {
+    await unassignRider(shipment, { actor: base.actor, reason: String(body.reason ?? '') });
+    return done(await Shipment.findById(shipment._id));
+  }
   if (action === 'pickup') {
-    if (shipment.pickupCode !== String(body.code ?? '')) {
-      await recordEvent(EVENT.CODE_FAILED, { ...base, severity: 'warn' });
-      throw new AppError('BAD_CODE', 'Pickup code did not match.', 400);
-    }
+    await verifyHandoverCode(shipment, 'pickup', body.code, base);
     return done(await transitionShipment(shipment, 'PICKED_UP', 'rider', userId, ''));
   }
   if (action === 'arrived') {
     return done(await transitionShipment(shipment, 'ARRIVED', 'rider', userId, ''));
   }
   if (action === 'deliver') {
-    if (shipment.deliveryOtp !== String(body.otp ?? '')) {
-      await recordEvent(EVENT.OTP_FAILED, { ...base, severity: 'warn' });
-      throw new AppError('BAD_OTP', 'Delivery OTP did not match.', 400);
-    }
+    await verifyHandoverCode(shipment, 'otp', body.otp, base);
     const order = await Order.findById(shipment.orderId).lean();
     const extra = {};
     if (order?.paymentMethod === 'COD') {

@@ -1,10 +1,14 @@
-import { getHealth } from './service.js';
+import { getReadiness, isReady } from './service.js';
 import { sendError, sendOk } from '../../utils/apiResponse.js';
 
-export async function health(_req, res) {
-  const report = await getHealth();
-  const healthy = report.mongo === 'up' && report.redis === 'up';
-  if (!healthy) {
+/** The process is up and serving. It checks no dependency, so an outage never restarts the node. */
+export function live(_req, res) {
+  return sendOk(res, { status: 'up' });
+}
+
+export async function ready(_req, res) {
+  const report = await getReadiness();
+  if (!isReady(report)) {
     return sendError(res, {
       status: 503,
       code: 'UNHEALTHY',

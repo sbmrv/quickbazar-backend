@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('../../utils/logger.js', () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() } }));
+vi.mock('../deliveryEvents/service.js', async () => ({ EVENT: (await import('../deliveryEvents/types.js')).EVENT, recordEvent: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../audit/service.js', () => ({ writeAudit: h.writeAudit }));
 vi.mock('../orders/model.js', () => ({ Order: h.order, Shipment: h.shipment }));
 vi.mock('../riders/model.js', () => ({ Rider: h.rider }));

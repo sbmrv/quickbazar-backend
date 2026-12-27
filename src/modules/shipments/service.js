@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { AppError } from '../../utils/AppError.js';
 import { writeAudit } from '../audit/service.js';
 import { restockLine, settleLine } from '../cart/service.js';
@@ -9,6 +10,7 @@ import { canTransition, deriveOrderStatus } from './machine.js';
 import { Shipment } from '../orders/model.js';
 import { refundShipmentIfPaid } from '../payments/refunds.js';
 import { releaseRider } from '../riders/claim.js';
+import { Rider } from '../riders/model.js';
 import { logger } from '../../utils/logger.js';
 import { EVENT, recordEvent } from '../deliveryEvents/service.js';
 
@@ -56,6 +58,7 @@ export function toShipmentView(shipment, audience) {
     pickupCode: (audience === 'seller' || audience === 'admin') && ready ? shipment.pickupCode : undefined,
     deliveryOtp: audience === 'buyer' || audience === 'admin' ? shipment.deliveryOtp : undefined,
     deliveredAt: shipment.deliveredAt ?? null,
+    goodsReturnedAt: shipment.goodsReturnedAt ?? null,
     // The rider needs the cash to collect but must never see the codes: the delivery OTP is how the
     // buyer proves the handover, and the pickup code is how the seller does.
     codAmountPaise: audience === 'rider' || audience === 'admin' ? shipment.cod?.amountPaise : undefined,
@@ -123,6 +126,10 @@ export async function transitionShipment(shipment, to, actor, by, note = '', ext
   const context = { shipmentId: String(current._id), orderId: String(current.orderId), from: previous, to };
   await recordEvent(EVENT.TRANSITION, { ...eventBase, from: previous, riderId: current.riderId, sellerId: current.sellerId, meta: { note } });
   if (RELEASES_RIDER.includes(to)) await releaseRider(current.riderId, current._id);
+  if ((to === 'CANCELLED' || to === 'REJECTED') && current.riderId) {
+    const rider = await Rider.findById(current.riderId).select('userId').lean();
+    if (rider) emitRoom(`user:${rider.userId}`, 'rider:trip:cancelled', { shipmentId: String(current._id) });
+  }
 
   const restockFrom = ['PLACED', 'ACCEPTED', 'PACKING', 'PAYMENT_PENDING'];
   if ((to === 'REJECTED' || to === 'CANCELLED') && restockFrom.includes(previous)) {
@@ -159,7 +166,7 @@ export async function transitionShipment(shipment, to, actor, by, note = '', ext
     const { enqueueAssignment } = await import('../../jobs/assignment.js');
     await enqueueAssignment(String(current._id)).catch(logFailure('could not enqueue rider assignment', context));
   }
-  if (to === 'REJECTED' || to === 'CANCELLED' || to === 'RETURNED') {
+  if (to === 'REJECTED' || to === 'CANCELLED' || to === 'RETURNED' || to === 'DELIVERY_FAILED') {
     const { reverseDeliveryLedger } = await import('../ledger/service.js');
     if (previous === 'DELIVERED' || to === 'RETURNED') await reverseDeliveryLedger(current);
     // Only this shipment's share goes back, not the whole order's payment.
@@ -167,7 +174,7 @@ export async function transitionShipment(shipment, to, actor, by, note = '', ext
   }
   if (to === 'DELIVERED') {
     const { postDeliveryLedger } = await import('../ledger/service.js');
-    await postDeliveryLedger(current).catch(logFailure('delivery ledger post failed', context));
+    await postDeliveryLedger(current).catch(logFailure('delivery ledger post failed', context, EVENT.LEDGER_FAILED));
   }
   return current;
 }
@@ -206,6 +213,47 @@ export async function sellerTransition(sellerUserId, shipmentId, to, note = '') 
     throw new AppError('VALIDATION_ERROR', 'A reject reason is required.', 400);
   }
   return toShipmentView(await transitionShipment(shipment, to, 'seller', sellerUserId, note), 'seller');
+}
+
+/**
+ * The seller confirms that goods from a failed delivery are back in the shop. Only then do they go
+ * back on sale: until this is called the units stay reserved. The mark and the restock commit
+ * together, and calling it again changes nothing.
+ * @param {string} sellerUserId
+ * @param {string} shipmentId
+ */
+export async function markGoodsReturned(sellerUserId, shipmentId) {
+  const seller = await Seller.findOne({ userId: sellerUserId, status: 'approved' }).lean();
+  if (!seller) throw new AppError('SELLER_REQUIRED', 'Apply to sell before continuing.', 403);
+  const shipment = mongoose.isValidObjectId(shipmentId) ? await Shipment.findOne({ _id: shipmentId, sellerId: seller._id }) : null;
+  if (!shipment) throw new AppError('NOT_FOUND', 'Shipment not found.', 404);
+  if (shipment.status !== 'DELIVERY_FAILED') {
+    throw new AppError('NOTHING_TO_RETURN', 'Only goods from a failed delivery can be marked as returned.', 409);
+  }
+
+  const at = new Date();
+  let restocked = false;
+  const session = await mongoose.startSession();
+  try {
+    await session.withTransaction(async () => {
+      const marked = await Shipment.updateOne(
+        { _id: shipment._id, status: 'DELIVERY_FAILED', goodsReturnedAt: null },
+        { $set: { goodsReturnedAt: at }, $push: { timeline: { status: 'DELIVERY_FAILED', at, by: sellerUserId, note: 'Goods returned to the store' } } },
+        { session },
+      );
+      restocked = marked.modifiedCount === 1;
+      if (!restocked) return;
+      for (const item of shipment.items) {
+        await restockLine(session, { productId: item.productId, sku: item.sku, qty: item.qty });
+      }
+    });
+  } finally {
+    await session.endSession();
+  }
+  if (restocked) {
+    await recordEvent(EVENT.GOODS_RETURNED, { shipmentId: shipment._id, orderId: shipment.orderId, sellerId: seller._id, actor: { kind: 'seller', id: String(sellerUserId) } });
+  }
+  return toShipmentView((await Shipment.findById(shipment._id)) ?? shipment, 'seller');
 }
 
 /**

@@ -30,6 +30,7 @@ import { updateSettingSchema } from '../settings/validation.js';
 import { getAdminOrder, listAdminOrders } from '../orders/service.js';
 import { adminTransition } from '../shipments/service.js';
 import { listOrdersSchema } from '../checkout/validation.js';
+import opsRoutes from '../ops/routes.js';
 import { uploadImageHandler } from '../uploads/controller.js';
 import { uploadImage } from '../uploads/middleware.js';
 import {
@@ -58,6 +59,7 @@ import {
 const router = Router();
 
 router.use(requireAuth, requireRole('admin'));
+router.use(opsRoutes);
 
 router.get('/categories', adminCategories);
 router.post('/categories', validate(createCategorySchema), createCategoryHandler);

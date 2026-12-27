@@ -37,6 +37,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.rider.findOne.mockResolvedValue(rider);
   h.order.updateOne.mockResolvedValue({});
+  h.shipment.updateOne.mockResolvedValue({ modifiedCount: 1 });
   h.user.updateOne.mockResolvedValue({});
 });
 

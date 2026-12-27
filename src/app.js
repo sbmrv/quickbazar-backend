@@ -7,6 +7,7 @@ import { env } from './config/env.js';
 import { accessLog, requestContext } from './middlewares/requestLog.js';
 import { uploadsDir } from './config/paths.js';
 import healthRoutes from './modules/health/routes.js';
+import metricsRoutes from './modules/metrics/routes.js';
 import authRoutes from './modules/auth/routes.js';
 import categoryRoutes from './modules/categories/routes.js';
 import adminRoutes from './modules/admin/routes.js';
@@ -59,6 +60,7 @@ export function createApp() {
 
   app.use('/uploads', express.static(uploadsDir));
   app.use('/api/v1/health', healthRoutes);
+  app.use('/metrics', metricsRoutes);
   app.use('/api/v1/auth', authRoutes);
   app.use('/api/v1/categories', categoryRoutes);
   app.use('/api/v1/admin', adminRoutes);

@@ -1,4 +1,5 @@
 import { AppError } from '../../utils/AppError.js';
+import { EVENT, recordEvent } from '../deliveryEvents/service.js';
 import { Shipment } from '../orders/model.js';
 import { Rider } from './model.js';
 
@@ -32,6 +33,7 @@ export async function claimShipmentForRider(riderId, shipmentId) {
     await releaseRider(riderId, shipmentId);
     throw new AppError('SHIPMENT_UNAVAILABLE', 'This shipment can no longer be assigned.', 409);
   }
+  await recordEvent(EVENT.RIDER_CLAIMED, { shipmentId, riderId });
 }
 
 /**
@@ -41,10 +43,11 @@ export async function claimShipmentForRider(riderId, shipmentId) {
  */
 export async function releaseRider(riderId, shipmentId) {
   if (!riderId) return;
-  await Rider.updateOne(
+  const released = await Rider.updateOne(
     { _id: riderId, currentShipmentId: shipmentId },
     { $set: { availability: 'online' }, $unset: { currentShipmentId: '' } },
   );
+  if (released?.modifiedCount === 1) await recordEvent(EVENT.RIDER_RELEASED, { shipmentId, riderId });
 }
 
 /**

@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { EVENT, recordEvent } from '../deliveryEvents/service.js';
 import { AppError } from '../../utils/AppError.js';
 import { logger } from '../../utils/logger.js';
 import { writeAudit } from '../audit/service.js';
@@ -80,7 +81,7 @@ export async function postDeliveryLedger(shipment) {
   const net = items - commission;
   const riderPay = riderSettings.basePayPaise + Math.round((shipment.distanceKm ?? 0) * riderSettings.perKmPaise);
   const refId = String(shipment._id);
-  await once({ accountType: 'seller', accountId: String(shipment.sellerId), direction: 'credit', amountPaise: net, type: 'seller_earning', refType: 'shipment', refId, note: '' });
+  const firstPost = await once({ accountType: 'seller', accountId: String(shipment.sellerId), direction: 'credit', amountPaise: net, type: 'seller_earning', refType: 'shipment', refId, note: '' });
   await once({ accountType: 'platform', accountId: 'platform', direction: 'credit', amountPaise: commission, type: 'commission', refType: 'shipment', refId, note: '' });
   if (shipment.riderId) {
     await once({ accountType: 'rider', accountId: String(shipment.riderId), direction: 'credit', amountPaise: riderPay, type: 'rider_earning', refType: 'shipment', refId, note: '' });
@@ -89,6 +90,15 @@ export async function postDeliveryLedger(shipment) {
   if (order?.paymentMethod === 'COD' && shipment.riderId) {
     const cash = shipment.cod?.amountPaise ?? 0;
     if (cash > 0) await postCodCash(String(shipment.riderId), refId, cash);
+  }
+  if (firstPost) {
+    await recordEvent(EVENT.LEDGER_POSTED, {
+      shipmentId: shipment._id,
+      orderId: shipment.orderId,
+      riderId: shipment.riderId,
+      sellerId: shipment.sellerId,
+      meta: { sellerPaise: net, commissionPaise: commission, riderPaise: shipment.riderId ? riderPay : 0 },
+    });
   }
 }
 
@@ -111,8 +121,10 @@ export async function reconcileDeliveryLedgers({ since = new Date(Date.now() - 3
       await postDeliveryLedger(shipment);
       posted += 1;
       logger.warn({ shipmentId: refId }, 'posted a missing delivery ledger');
+      await recordEvent(EVENT.RECONCILE_ACTION, { severity: 'warn', shipmentId: shipment._id, orderId: shipment.orderId, meta: { action: 'posted missing ledger' } });
     } catch (err) {
       logger.error({ err, shipmentId: refId }, 'could not post a missing delivery ledger');
+      await recordEvent(EVENT.LEDGER_FAILED, { severity: 'error', shipmentId: shipment._id, orderId: shipment.orderId, meta: { error: err?.message } });
     }
   }
   return { checked: delivered.length, posted };

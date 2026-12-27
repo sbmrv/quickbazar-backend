@@ -19,7 +19,7 @@ vi.mock('../../config/razorpay.js', () => ({ razorpayClient: () => h.client }));
 vi.mock('../../utils/logger.js', () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() } }));
 vi.mock('../orders/model.js', () => ({ Payment: h.payment, Order: h.order, Shipment: h.shipment }));
 
-const { refundShipmentIfPaid, refundIfPaid, retryFailedRefunds, refundedPaise } = await import('./refunds.js');
+const { refundShipmentIfPaid, refundIfPaid, reconcileCancelledRefunds, retryFailedRefunds, refundedPaise } = await import('./refunds.js');
 
 const siblings = (...fees) => ({
   sort: () => ({ select: () => ({ lean: async () => fees.map(([id, items, delivery]) => ({ _id: id, fees: { itemsPaise: items, deliveryPaise: delivery } })) }) }),
@@ -216,5 +216,23 @@ describe('retryFailedRefunds', () => {
 
     expect(result).toEqual({ retried: 1 });
     expect(h.client.payments.refund).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('reconcileCancelledRefunds', () => {
+  const cancelled = [{ _id: 'ship1', orderId: 'ord1', status: 'CANCELLED' }];
+  const listing = () => ({ sort: () => ({ limit: () => ({ lean: async () => cancelled }) }) });
+
+  it('skips a shipment that already has its refund, is uncaptured or is fully refunded', async () => {
+    const paid = { provider: 'razorpay', status: 'captured', amountPaise: 1000 };
+    for (const payment of [
+      { ...paid, refunds: [{ key: 'shipment:ship1', amountPaise: 400, status: 'processed' }] },
+      { ...paid, status: 'expired' },
+      { ...paid, refunds: [{ key: 'late-capture', amountPaise: 1000, status: 'processed' }] },
+    ]) {
+      h.shipment.find.mockReturnValueOnce(listing());
+      h.payment.findOne.mockReturnValueOnce({ lean: async () => payment });
+      expect(await reconcileCancelledRefunds()).toEqual({ checked: 1, repaired: 0 });
+    }
   });
 });

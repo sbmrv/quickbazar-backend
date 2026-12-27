@@ -12,18 +12,21 @@ import { getSetting } from '../modules/settings/service.js';
 import { Store } from '../modules/stores/model.js';
 import { emitRoom } from '../sockets/hub.js';
 import { defaultJobOptions } from './queueDefaults.js';
+import { registerJob } from './registry.js';
 import { attachWorkerLogging } from './workerLogging.js';
 
 // The shared defaults include removeOnComplete: job ids dedupe only while a job exists, so a
 // finished job that kept its id would silently drop a later step with the same id (for example
 // step 1 after a rejection restarts the search) and the shipment would stall.
 const queue = new Queue('assignment', { connection: createBullConnection(), defaultJobOptions });
+registerJob('assignment', { queue });
 
 /**
  * @param {string} shipmentId
  */
-export async function enqueueAssignment(shipmentId) {
-  await queue.add('offer', { shipmentId, step: 0, cursor: 0 }, { jobId: `assign:${shipmentId}:0:0` });
+export async function enqueueAssignment(shipmentId, suffix = '0:0') {
+  // A job that failed for good keeps its id, so a restart passes a new suffix to avoid being dropped.
+  await queue.add('offer', { shipmentId, step: 0, cursor: 0 }, { jobId: `assign:${shipmentId}:${suffix}` });
 }
 
 export function startAssignmentWorker() {

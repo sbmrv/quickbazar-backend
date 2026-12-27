@@ -18,6 +18,8 @@ const riderSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+riderSchema.index({ city: 1, availability: 1 });
+
 export const Rider = mongoose.model('Rider', riderSchema);
 
 const logSchema = new mongoose.Schema({

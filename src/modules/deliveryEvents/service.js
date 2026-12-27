@@ -4,7 +4,7 @@ import { logger } from '../../utils/logger.js';
 import { getContext } from '../../utils/requestContext.js';
 import { Shipment } from '../orders/model.js';
 import { DeliveryEvent } from './model.js';
-import { FORBIDDEN_META_KEYS } from './types.js';
+import { FORBIDDEN_META_KEYS, KEPT_EVENTS } from './types.js';
 
 export { EVENT } from './types.js';
 
@@ -52,6 +52,7 @@ export async function recordEvent(type, fields = {}) {
   const doc = {
     type,
     severity,
+    keep: KEPT_EVENTS.has(type),
     ...rest,
     meta: scrubMeta(meta),
     requestId: rest.requestId ?? context.requestId,

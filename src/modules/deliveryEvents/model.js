@@ -22,6 +22,8 @@ const deliveryEventSchema = new mongoose.Schema(
     meta: { type: mongoose.Schema.Types.Mixed },
     requestId: String,
     jobId: String,
+    /** Set on money events so they are never expired. */
+    keep: { type: Boolean, default: false },
     at: { type: Date, default: Date.now },
   },
   { versionKey: false },
@@ -32,6 +34,6 @@ deliveryEventSchema.index({ orderId: 1, at: 1 });
 deliveryEventSchema.index({ type: 1, at: -1 });
 deliveryEventSchema.index({ severity: 1, at: -1 });
 // Routine events expire; warnings, errors and money events are kept.
-deliveryEventSchema.index({ at: 1 }, { expireAfterSeconds: INFO_RETENTION_SECONDS, partialFilterExpression: { severity: 'info' } });
+deliveryEventSchema.index({ at: 1 }, { expireAfterSeconds: INFO_RETENTION_SECONDS, partialFilterExpression: { severity: 'info', keep: false } });
 
 export const DeliveryEvent = mongoose.model('DeliveryEvent', deliveryEventSchema);

@@ -3,7 +3,7 @@ import { z } from 'zod';
 const empty = z.object({}).strict();
 const objectId = z.string().regex(/^[a-f0-9]{24}$/i, 'Invalid id');
 
-export const RIDER_ACTIONS = ['accept', 'reject', 'pickup', 'arrived', 'deliver', 'fail'];
+export const RIDER_ACTIONS = ['accept', 'reject', 'pickup', 'arrived', 'deliver', 'fail', 'release'];
 
 /** GPS ping sent over the `rider:location` socket event. Unknown keys are dropped. */
 export const locationSchema = z.object({
@@ -48,7 +48,7 @@ export const actionSchema = z
   })
   .superRefine((value, ctx) => {
     const { action } = value.params;
-    const need = { pickup: 'code', deliver: 'otp', fail: 'reason' }[action];
+    const need = { pickup: 'code', deliver: 'otp', fail: 'reason', release: 'reason' }[action];
     if (need && value.body[need] === undefined) {
       ctx.addIssue({ code: 'custom', path: ['body', need], message: `${need} is required to ${action}` });
     }

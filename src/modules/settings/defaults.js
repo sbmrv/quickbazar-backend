@@ -1,6 +1,6 @@
 import { paise } from '../../utils/money.js';
 
-export const SETTING_KEYS = ['delivery', 'modes', 'fees', 'cod', 'seller', 'rider'];
+export const SETTING_KEYS = ['delivery', 'modes', 'fees', 'cod', 'seller', 'rider', 'watchdog'];
 
 export const settingDefaults = {
   delivery: {
@@ -55,5 +55,15 @@ export const settingDefaults = {
     offerRadiusKmSteps: [2, 4, 6],
     basePayPaise: paise(2500),
     perKmPaise: paise(600),
+  },
+  watchdog: {
+    graceMin: 2,
+    noOfferSec: 60,
+    maxSearchRetries: 3,
+    unassignedMin: 2,
+    pickupMin: 10,
+    deliveryMin: 60,
+    arrivedMin: 10,
+    maxAutoActionAgeHours: 24,
   },
 };

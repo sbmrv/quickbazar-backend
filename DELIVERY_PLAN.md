@@ -34,7 +34,7 @@ Acceptance: a regression test per row (see Phase 6), and the ledger always balan
 | # | Status | Notes |
 |---|--------|-------|
 | 0.1 | Done | Each shipment is refunded only its share. Shares add up to the exact amount paid (`payments/split.js`). Refunds are reserved with one conditional write that also caps the total at the amount paid, then sent to Razorpay (`payments/refunds.js`). A failed refund is marked `failed` and retried by the new reconcile job. The refund fallback no longer invents a refund in production. |
-| 0.2 | **Not started: needs your decision** | Refund and restock policy for `DELIVERY_FAILED` (see Open questions 1 and 2). |
+| 0.2 | Done | A failed delivery refunds the buyer that shipment's full share, delivery fee included. The reconcile job covers a refund that never ran. Stock stays reserved until the seller confirms the goods are back (`POST /seller/shipments/:id/goods-returned`), then it is restocked once. COD failures move no money. |
 | 0.3 | Done | The first capture is claimed atomically. A capture on a cancelled order is recorded as `payment.captured_late` and refunded in full. |
 | 0.4 | Done | Failures in the ledger, refund and queue steps after a transition are logged, not swallowed. A reconcile job (every 5 minutes) posts any delivery ledger that is missing and retries failed refunds. |
 | 0.5 | Done | COD cash is counted in the same transaction as its ledger row, once per shipment. Remittances use one conditional write, validate the amount, and commit with their ledger and record. |
@@ -46,15 +46,31 @@ Also fixed while doing this:
 - **The rider API returned the delivery OTP and pickup code.** Rider responses now use a view without them (`toShipmentView(..., 'rider')`), so a rider can no longer read the OTP from the API and skip the customer.
 - **Seller payouts were under-paid.** `createPayoutBatch` subtracted paid payouts a second time even though the ledger balance already excludes them. It now holds back only payouts still pending or approved.
 
-Still to do for money safety: item 0.2 and a DB-backed integration run of the refund and ledger transactions (these use Mongo transactions and were tested with mocks only).
+Still to do for money safety: a DB-backed integration run of the refund and ledger transactions (these use Mongo transactions and were tested with mocks only).
 
 ### Phase 1 and 2.1 status (branch `udit-fix`)
 
 | # | Status | Notes |
 |---|--------|-------|
-| 1.1 | Mostly done | `DeliveryEvent` model, `recordEvent` (never throws, secrets scrubbed), admin endpoints `GET /admin/shipments/:id/events` and `GET /admin/delivery-events`. Events are recorded for transitions (and rejected ones), failed follow-ups, assignment offers, OTP/pickup-code failures, COD collected/mismatch, manual assign, refunds and late capture. **Not yet wired:** rider claim/release, ledger posted/failed, reconcile actions. |
+| 1.1 | Done | `DeliveryEvent` model, `recordEvent` (never throws, secrets scrubbed), admin endpoints `GET /admin/shipments/:id/events` and `GET /admin/delivery-events`. Events cover transitions, assignment, rider claim and release, handover-code failures, COD, ledger, refunds, late capture, reconcile, watchdog and ops actions. Money events never expire. `RIDER_OFFLINE_MIDTRIP` and `LOCATION_REJECTED` are not built. |
+| 1.3 | Partly done | `GET /metrics` (needs `METRICS_TOKEN`): open and unassigned shipments, riders by availability, failures in the last hour, queue depths. Alerts go to the log through `reportError` and to the `admin:ops` socket room. **Waiting on you:** alert channel and log stack. Timing metrics are not built. |
 | 1.2 | Done | `X-Request-Id` on every response, one access-log line per request (route pattern only, no query strings), log redaction for OTPs, codes, tokens, auth headers and phones. The request id and user id are attached to every log line and event. morgan removed. |
+| 1.4 | Done | `GET /health/live` answers while the process is up. `GET /health/ready` (also `GET /health`) checks Mongo, Redis, each queue's connection and worker, with a 2 second limit per check, and returns 503 if any is down. The load balancer still has to be pointed at `/health/ready`. |
 | 2.1 | Done | All queues retry 5 times with exponential backoff. Workers log failures, record `JOB_FAILED` after the last retry and `JOB_STALLED` on stalls, and have an `error` listener. |
+
+### Phase 2 to 6 status (branch `udit-fix`)
+
+| Item | Status | Notes |
+|------|--------|-------|
+| 2.2 Watchdog | Mostly done | Runs every minute, thresholds in the `watchdog` setting. Rejects silent sellers, closes unpaid orders and restarts lost rider searches. Anything older than 24 hours is only flagged. Late pickup, late delivery and unanswered door raise one alert each; it does **not** unassign or fail them by itself. |
+| 2.3 Reconcilers | Partly done | Ledger posts, failed refunds and missing cancellation refunds (last 7 days). Restock and notification reconcilers are not built: there is no record of what already ran. |
+| 2.4 Redis loss | Partly done | The watchdog recovers lost jobs. Persistence and failover are a deployment choice. |
+| 3 Failure flows | Started | Rider can `release` before pickup. **Waiting on you:** failed-delivery refund, return to store, seller cancel after accept, COD cap. |
+| 4 Rider app | Started | 5-attempt limit on pickup code and OTP, pending offer in `GET /rider/current`, `rider:trip:cancelled`. Not built: idempotency keys, batch location, push (needs a provider), proof of delivery, geofences. |
+| 5 Ops tooling | Started | `GET /admin/ops/stuck`, `POST /admin/shipments/:id/unassign-rider` and `/reset-codes`. Runbooks are not written. |
+| 6 Testing | Partly done | Unit tests and indexes, including one active shipment per rider. Not built: integration tests against a real Mongo replica set and Redis, fault injection, load test, CI. |
+
+Before deploying: the new unique index fails to build if a rider already holds two active shipments, and an existing `DeliveryEvent` expiry index must be dropped first.
 
 ## Phase 1: Logging and observability (do alongside Phase 0)
 
@@ -242,7 +258,7 @@ Today `DELIVERY_FAILED` is terminal with nothing after it. Add:
 
 ## Open questions (your call)
 
-1. **Failed delivery refund policy:** who bears the cost when the customer is unreachable or refuses? Full refund, refund minus delivery fee, or no refund? Does it differ for COD vs online?
+1. **Failed delivery refund policy (decided: full refund online):** who bears the cost when the customer is unreachable or refuses? Full refund, refund minus delivery fee, or no refund? Does it differ for COD vs online?
 2. **RTO:** do goods always go back to the store? Is perishable stock written off instead of restocked?
 3. **Seller cancel after accept:** allowed? What penalty?
 4. **Log stack:** Datadog, Grafana/Loki, ELK, or cloud-native (CloudWatch)? This decides how we ship logs and build alerts.

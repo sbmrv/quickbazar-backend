@@ -17,7 +17,7 @@ import {
   listStoresHandler,
   updateStoreHandler,
 } from '../stores/controller.js';
-import { sellerTransition, listSellerShipments } from '../shipments/service.js';
+import { markGoodsReturned, sellerTransition, listSellerShipments } from '../shipments/service.js';
 import { requireApprovedSeller, requireSeller } from './access.js';
 import { applyHandler, profileHandler, updateProfileHandler } from './controller.js';
 import {
@@ -84,6 +84,10 @@ router.post('/shipments/:id/packing', requireSeller, requireApprovedSeller, asyn
 router.post('/shipments/:id/ready', requireSeller, requireApprovedSeller, async (req, res) => {
   const { sendOk } = await import('../../utils/apiResponse.js');
   sendOk(res, await sellerTransition(req.user.id, req.params.id, 'READY_FOR_PICKUP'));
+});
+router.post('/shipments/:id/goods-returned', requireSeller, requireApprovedSeller, async (req, res) => {
+  const { sendOk } = await import('../../utils/apiResponse.js');
+  sendOk(res, await markGoodsReturned(req.user.id, req.params.id));
 });
 router.get('/earnings', requireSeller, requireApprovedSeller, async (req, res) => {
   const { sendOk } = await import('../../utils/apiResponse.js');

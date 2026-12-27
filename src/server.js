@@ -8,6 +8,7 @@ import { startPaymentHoldWorker } from './jobs/paymentHold.js';
 import { startReconcileWorker } from './jobs/reconcile.js';
 import { startSellerAcceptWorker } from './jobs/sellerAccept.js';
 import { startStaleRiderWorker } from './jobs/staleRiders.js';
+import { startWatchdogWorker } from './jobs/watchdog.js';
 import { attachSocket } from './sockets/io.js';
 import { logger } from './utils/logger.js';
 
@@ -48,6 +49,7 @@ startPaymentHoldWorker();
 startAssignmentWorker();
 startStaleRiderWorker();
 startReconcileWorker();
+startWatchdogWorker();
 
 httpServer.listen(env.PORT, () => {
   logger.info({ port: env.PORT }, 'api listening');

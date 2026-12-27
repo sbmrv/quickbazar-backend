@@ -1,9 +1,11 @@
 import { Queue, Worker } from 'bullmq';
 import { createBullConnection } from '../config/redis.js';
 import { defaultJobOptions } from './queueDefaults.js';
+import { registerJob } from './registry.js';
 import { attachWorkerLogging } from './workerLogging.js';
 
 const queue = new Queue('payment-hold', { connection: createBullConnection(), defaultJobOptions });
+registerJob('payment-hold', { queue });
 
 /**
  * Release stock if the online payment is still unpaid when the hold ends.

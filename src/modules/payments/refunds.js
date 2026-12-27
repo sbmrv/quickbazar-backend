@@ -123,6 +123,33 @@ export async function refundShipmentIfPaid(shipment, reason) {
 }
 
 /**
+ * Refund cancelled, rejected, returned or undelivered shipments whose refund never ran, for example because the process
+ * stopped right after the status change. Failed refunds are handled by `retryFailedRefunds`.
+ * @param {{ since?: Date, limit?: number }} [options]
+ */
+export async function reconcileCancelledRefunds({ since = new Date(Date.now() - 7 * 86400000), limit = 200 } = {}) {
+  const shipments = await Shipment.find({ status: { $in: ['CANCELLED', 'REJECTED', 'RETURNED', 'DELIVERY_FAILED'] }, updatedAt: { $gte: since } })
+    .sort({ updatedAt: -1 })
+    .limit(limit)
+    .lean();
+  let repaired = 0;
+  for (const shipment of shipments) {
+    const payment = await Payment.findOne({ orderId: shipment.orderId }).lean();
+    if (!payment || payment.provider !== 'razorpay' || !CAPTURED_STATES.includes(payment.status)) continue;
+    if (refundedPaise(payment) >= payment.amountPaise) continue;
+    if ((payment.refunds ?? []).some((row) => row.key === `shipment:${shipment._id}`)) continue;
+    try {
+      await refundShipmentIfPaid(shipment, shipment.cancelReason || shipment.status);
+      repaired += 1;
+      await recordEvent(EVENT.RECONCILE_ACTION, { severity: 'warn', shipmentId: shipment._id, orderId: shipment.orderId, meta: { action: 'issued missing refund' } });
+    } catch (err) {
+      logger.error({ err, shipmentId: String(shipment._id) }, 'could not issue a missing refund');
+    }
+  }
+  return { checked: shipments.length, repaired };
+}
+
+/**
  * Refund what is left of an online payment (or a given amount of it). COD is a no-op.
  * Pass a `key` to make the call idempotent; without one, each call is its own refund, still capped
  * at the amount paid.

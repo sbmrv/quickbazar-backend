@@ -71,6 +71,18 @@ export const settingSchemas = {
       acceptTimeoutSec: z.number().int().positive().max(3600),
     })
     .strict(),
+  watchdog: z
+    .object({
+      graceMin: z.number().min(0).max(60),
+      noOfferSec: z.number().int().min(30).max(3600),
+      maxSearchRetries: z.number().int().min(0).max(20),
+      unassignedMin: z.number().positive().max(120),
+      pickupMin: z.number().positive().max(240),
+      deliveryMin: z.number().positive().max(1440),
+      arrivedMin: z.number().positive().max(240),
+      maxAutoActionAgeHours: z.number().positive().max(720),
+    })
+    .strict(),
   rider: z
     .object({
       offerTimeoutSec: z.number().int().positive().max(300),

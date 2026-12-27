@@ -18,6 +18,7 @@ export const EVENT = Object.freeze({
   CODE_FAILED: 'CODE_FAILED',
   COD_COLLECTED: 'COD_COLLECTED',
   COD_AMOUNT_MISMATCH: 'COD_AMOUNT_MISMATCH',
+  GOODS_RETURNED: 'GOODS_RETURNED',
   // Money
   LEDGER_POSTED: 'LEDGER_POSTED',
   LEDGER_FAILED: 'LEDGER_FAILED',
@@ -28,9 +29,19 @@ export const EVENT = Object.freeze({
   // Operations
   FOLLOW_UP_FAILED: 'FOLLOW_UP_FAILED',
   RECONCILE_ACTION: 'RECONCILE_ACTION',
+  WATCHDOG_ACTION: 'WATCHDOG_ACTION',
+  OPS_ACTION: 'OPS_ACTION',
   JOB_FAILED: 'JOB_FAILED',
   JOB_STALLED: 'JOB_STALLED',
 });
+
+/** Events about money are an audit trail, so they never expire. */
+export const KEPT_EVENTS = new Set([
+  EVENT.COD_COLLECTED,
+  EVENT.LEDGER_POSTED,
+  EVENT.REFUND_REQUESTED,
+  EVENT.REFUND_DONE,
+]);
 
 export const SEVERITIES = ['info', 'warn', 'error'];
 

@@ -85,7 +85,7 @@ All routes are under `/api/v1`. Authentication uses httpOnly cookies. Roles are 
 
 | Prefix | Purpose |
 |--------|---------|
-| `/health` | Health check |
+| `/health` | `/health/live` (process up), `/health/ready` (Mongo, Redis and queues; 503 if any is down) |
 | `/auth` | OTP login, admin login, refresh, roles |
 | `/discovery`, `/categories`, `/geo` | Browse products and stores, serviceability, geocoding |
 | `/addresses`, `/cart`, `/checkout`, `/orders`, `/payments`, `/returns`, `/coupons`, `/wishlist`, `/notifications` | Buyer flow |
