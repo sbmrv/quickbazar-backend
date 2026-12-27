@@ -1,213 +1,272 @@
-# QuickBazaar backend: workflow diagrams
+# QuickBazaar delivery: workflows and scenarios
 
-Diagrams are Mermaid, so they render on GitHub and in most editors. They describe the code as it is today (after commit `72f87db`). Items marked **planned** come from [DELIVERY_PLAN.md](../DELIVERY_PLAN.md) and do not exist yet.
+Diagrams are Mermaid, so they render on GitHub. They describe the code on this branch. Anything not built yet is listed in [section 12](#12-not-built-yet).
 
-## 1. System overview
+**Contents:** [system](#1-system) · [states](#2-shipment-states) · [happy path](#3-happy-path) · [payment](#4-payment) · [seller](#5-seller-stage) · [rider search](#6-finding-a-rider) · [handover](#7-pickup-and-delivery) · [cancel and stock](#8-cancellation-refunds-and-stock) · [returns](#9-return-after-delivery) · [safety nets](#10-safety-nets) · [scenario list](#11-scenario-list)
+
+## 1. System
 
 ```mermaid
 flowchart LR
   subgraph Clients
-    B[Buyer app]
-    S[Seller dashboard]
-    R[Rider app]
-    A[Admin console]
+    B[Buyer]
+    S[Seller]
+    R[Rider]
+    A[Admin]
   end
-
-  subgraph API["Express API (src/app.js)"]
-    direction TB
-    RT[Routes + Zod validation + requireAuth/requireRole]
-    MOD["Modules: auth, cart, checkout/orders,<br/>shipments, riders, payments, ledger,<br/>sellers, stores, discovery, admin"]
-    SK[Socket.IO hub<br/>rooms: user, store, shipment, admin:ops]
-    RT --> MOD
+  API["Express API<br/>+ Socket.IO"]
+  subgraph Jobs["BullMQ jobs"]
+    J1[seller-accept]
+    J2[payment-hold]
+    J3[assignment]
+    J4["stale-riders, every 1 min"]
+    J5["watchdog, every 1 min"]
+    J6["reconcile, every 5 min"]
   end
-
-  subgraph Workers["BullMQ workers (src/jobs)"]
-    W1[seller-accept<br/>timeout reject]
-    W2[payment-hold<br/>expire unpaid]
-    W3[assignment<br/>offer / expire]
-    W4[stale-riders<br/>sweep + reconcile]
-    W6[reconcile<br/>missing ledgers, failed refunds]
-    W5[watchdog for stuck shipments<br/>planned]:::planned
-  end
-
-  M[(MongoDB<br/>replica set)]
-  RD[(Redis<br/>GEO index, rider location,<br/>BullMQ, socket adapter)]
+  M[(MongoDB)]
+  RD[(Redis)]
   RZ[Razorpay]
-  CL[Cloudinary]
-
-  B & S & R & A -->|HTTPS + cookies| RT
-  B & S & R & A <-->|WebSocket| SK
-  MOD <--> M
-  MOD <--> RD
-  SK <--> RD
-  Workers <--> RD
-  Workers --> M
-  RZ -->|webhook, signed| RT
-  MOD -->|orders, refunds| RZ
-  MOD -->|images| CL
-
-  classDef planned stroke-dasharray: 5 5,color:#888;
+  B & S & R & A --> API
+  API <--> M
+  API <--> RD
+  API <--> RZ
+  Jobs <--> RD
+  Jobs --> M
 ```
 
-## 2. Shipment state machine
+## 2. Shipment states
 
-Who may make each move is defined in `src/modules/shipments/machine.js`. Admin can force the moves listed in the note.
+One shipment per shop. Admin can also force `CANCELLED`, `REJECTED`, `DELIVERED` and the preparation states from any state that is not final.
 
 ```mermaid
 stateDiagram-v2
   [*] --> PAYMENT_PENDING: online order
   [*] --> PLACED: cash on delivery
-
-  PAYMENT_PENDING --> PLACED: payment captured (system)
-  PAYMENT_PENDING --> CANCELLED: failed or expired (system)
-
+  PAYMENT_PENDING --> PLACED: payment captured
+  PAYMENT_PENDING --> CANCELLED: failed or expired
   PLACED --> ACCEPTED: seller
-  PLACED --> REJECTED: seller, or timeout (system)
+  PLACED --> REJECTED: seller or timeout
   PLACED --> CANCELLED: buyer
-
   ACCEPTED --> PACKING: seller
   ACCEPTED --> CANCELLED: buyer
   PACKING --> READY_FOR_PICKUP: seller
-
-  READY_FOR_PICKUP --> PICKED_UP: rider + pickup code
+  READY_FOR_PICKUP --> PICKED_UP: rider with pickup code
   PICKED_UP --> ARRIVED: rider
-  PICKED_UP --> DELIVERED: rider + delivery OTP
-  ARRIVED --> DELIVERED: rider + delivery OTP
+  PICKED_UP --> DELIVERED: rider with OTP
+  ARRIVED --> DELIVERED: rider with OTP
   PICKED_UP --> DELIVERY_FAILED: rider
   ARRIVED --> DELIVERY_FAILED: rider
-
-  DELIVERED --> RETURN_REQUESTED: buyer or admin
+  DELIVERED --> RETURN_REQUESTED: buyer
   RETURN_REQUESTED --> RETURN_APPROVED: seller or admin
   RETURN_REQUESTED --> RETURN_REJECTED: seller or admin
   RETURN_APPROVED --> RETURNED: seller or admin
-
-  REJECTED --> [*]
-  CANCELLED --> [*]
-  DELIVERY_FAILED --> [*]
-  RETURN_REJECTED --> [*]
-  RETURNED --> [*]
-  DELIVERED --> [*]
-
-  note right of DELIVERY_FAILED
-    Terminal today. Planned: DELIVERY_FAILED
-    to RETURNING to RETURNED_TO_STORE
-  end note
 ```
 
-Side effects of a transition (`transitionShipment`):
+The order's status is worked out from its shipments: all delivered is `COMPLETED`, some delivered is `PARTIALLY_DELIVERED`, and otherwise `RETURNED`, `FAILED` or `CANCELLED`.
 
-| Move | Effect |
-|------|--------|
-| every move | One conditional write on the previous status; a racing request gets 409 and no follow-up repeats |
-| any → `DELIVERED` / `DELIVERY_FAILED` / `CANCELLED` / `REJECTED` | Rider is released (`releaseRider`) |
-| `PLACED` | Notify seller, schedule the seller-accept timeout |
-| `ACCEPTED` | Enqueue rider assignment |
-| `REJECTED` / `CANCELLED` / `RETURNED` | Restock (early states), refund this shipment's share if paid, reverse ledger if it was delivered |
-| `DELIVERED` | Settle stock, post ledger (seller net, commission, rider pay, COD cash) |
-| every move | Update the order status, push to store, buyer, shipment and admin rooms |
-
-## 3. Order to delivery, end to end
+## 3. Happy path
 
 ```mermaid
 sequenceDiagram
   autonumber
   actor Buyer
   participant API
-  participant DB as MongoDB
-  participant Q as BullMQ + Redis
   actor Seller
   actor Rider
-
-  Buyer->>API: POST checkout (Idempotency-Key)
-  API->>DB: transaction: reserve stock, create order, shipments, payment
-  alt online payment
-    API->>Buyer: Razorpay order (shipment PAYMENT_PENDING)
-    Buyer->>API: verify signature / Razorpay webhook
-    API->>DB: capture payment, shipment to PLACED
-  end
-  API->>Q: schedule seller-accept timeout
-  API-->>Seller: socket shipment:new + notification
+  Buyer->>API: checkout
+  API->>API: reserve stock, create shipments
+  API-->>Seller: new order
   Seller->>API: accept
-  API->>DB: shipment ACCEPTED
-  API->>Q: enqueue assignment
-  Note over Q,Rider: see section 4
-  Q-->>Rider: rider:offer
+  API-->>Rider: offer (nearest free rider)
   Rider->>API: accept offer
-  Seller->>API: PACKING then READY_FOR_PICKUP
-  Rider->>API: pickup (pickup code from seller)
-  API->>DB: PICKED_UP
-  loop while on trip
-    Rider-->>API: socket rider:location
-    API-->>Buyer: socket rider:location (live tracking)
+  Seller->>API: packing, then ready
+  Rider->>API: pickup with the seller's code
+  loop on the way
+    Rider-->>API: location
+    API-->>Buyer: live tracking
   end
-  Rider->>API: deliver (OTP from buyer, COD amount if cash)
-  API->>DB: DELIVERED, release rider, post ledger
-  API-->>Buyer: notification
+  Rider->>API: arrived
+  Rider->>API: deliver with the buyer's OTP, plus cash if COD
+  API->>API: settle stock, post ledger, free rider
+  API-->>Buyer: delivered
 ```
 
-## 4. Rider assignment
+## 4. Payment
 
 ```mermaid
 flowchart TD
-  A([Shipment ACCEPTED]) --> E[enqueueAssignment]
-  E --> O{offerNext<br/>step = 2, 4, 6 km}
-  O -->|no candidate in radius| N{more steps?}
-  N -->|yes| O
-  N -->|no| U[assignment = UNASSIGNED<br/>alert admin:ops]
-  O -->|nearest online, approved,<br/>not yet offered| F[send rider:offer<br/>schedule expire in 25 s]
-  F --> D{rider responds?}
-  D -->|accept| C[claimShipmentForRider]
-  D -->|reject| O
-  D -->|timeout| O
-  C --> C1{rider online<br/>and free?}
-  C1 -->|no| X[409 RIDER_UNAVAILABLE]
-  C1 -->|yes, now busy| C2{shipment still<br/>unassigned and assignable?}
-  C2 -->|no| REL[release rider<br/>409 OFFER_GONE]
-  C2 -->|yes| OK([ASSIGNED])
-  U -.-> M[Admin manual assign<br/>same claim, 409 if taken]
-  M -.-> OK
+  A([Online order]) --> P[PAYMENT_PENDING, stock reserved]
+  P --> Q{what happens?}
+  Q -->|captured| OK([PLACED])
+  Q -->|payment failed| C[CANCELLED, restock]
+  Q -->|15 min pass| C
+  C --> L{money arrives later?}
+  L -->|yes| RF([refund in full, once])
+  L -->|no| E([closed])
+  OK --> D{capture reported twice?}
+  D -->|yes| SAME([second report ignored])
 ```
 
-## 5. Rider and shipment lifecycle guards
+## 5. Seller stage
+
+```mermaid
+flowchart TD
+  A([PLACED]) --> Q{seller}
+  Q -->|accepts| ACC([ACCEPTED, rider search starts])
+  Q -->|rejects with a reason| REJ[REJECTED]
+  Q -->|silent for 3 min| REJ
+  REJ --> S[restock]
+  S --> F{paid online?}
+  F -->|yes| RF([refund this shop's share only])
+  F -->|no, COD| N([no money moves])
+```
+
+## 6. Finding a rider
+
+```mermaid
+flowchart TD
+  A([ACCEPTED]) --> O{"nearest free rider not yet offered<br/>(2, then 4, then 6 km)"}
+  O -->|none left| U[UNASSIGNED]
+  O -->|found| F[offer, 25 s to answer]
+  F --> D{answer}
+  D -->|reject or timeout| O
+  D -->|accept| C{shipment still free<br/>and rider still free?}
+  C -->|no| G([409, offer gone])
+  C -->|yes| AS([assigned, rider busy])
+  U --> M[admin assigns a rider]
+  M --> AS
+  AS -->|rider releases before pickup| O
+  AS -->|admin takes the rider off| O
+  AS -->|shipment cancelled| X([rider told to stop, then freed])
+```
+
+Two riders, or a rider and an admin, can never get the same shipment, and one rider can never hold two.
+
+Rider availability:
+
+```mermaid
+stateDiagram-v2
+  offline --> online: goes online
+  online --> offline: goes offline, or no ping for 30 s
+  online --> busy: takes a shipment
+  busy --> online: delivered, failed, cancelled or released
+```
+
+## 7. Pickup and delivery
+
+```mermaid
+flowchart TD
+  A([READY_FOR_PICKUP]) --> P{pickup code}
+  P -->|wrong| PW[attempt counted]
+  PW -->|under 5| P
+  PW -->|5th wrong| LK[locked]
+  P -->|right| PU([PICKED_UP])
+  PU --> AR([ARRIVED, optional])
+  AR --> Q{outcome}
+  Q -->|hands over| O{OTP}
+  O -->|wrong| OW[attempt counted]
+  OW -->|under 5| O
+  OW -->|5th wrong| LK
+  O -->|right| CD{COD?}
+  CD -->|cash differs from amount due| ERR([refused, try again])
+  CD -->|cash matches, or paid online| DONE([DELIVERED])
+  LK --> RS([admin resets the attempts])
+  Q -->|cannot deliver| FAIL[DELIVERY_FAILED]
+  FAIL --> R1{paid online?}
+  R1 -->|yes| RF([full refund at once])
+  R1 -->|no| ST([COD strike for the buyer])
+  FAIL --> H[stock stays reserved]
+  H --> GR{seller or admin marks<br/>goods returned}
+  GR --> RST([restock, once])
+```
+
+Repeating a step that already happened (a double tap on a weak network) returns success and changes nothing.
+
+## 8. Cancellation, refunds and stock
+
+The buyer can cancel while the shipment is `PLACED` or `ACCEPTED`. Admin can cancel at any point.
+
+```mermaid
+flowchart TD
+  A([cancel or reject]) --> W{where are the goods?}
+  W -->|still in the shop, before pickup| R([restock at once])
+  W -->|with the rider, after pickup| H[stock stays reserved]
+  H --> G{seller or admin marks<br/>goods returned}
+  G --> R2([restock, once])
+  W -->|already delivered, admin only| L([reverse the ledger, no restock])
+  A --> M{paid online?}
+  M -->|yes| RF[refund this shipment's share]
+  M -->|no| N([no money moves])
+  RF --> OK{gateway accepts?}
+  OK -->|yes| D([refunded])
+  OK -->|no| RT([marked failed, retried every 5 min])
+```
+
+## 9. Return after delivery
+
+```mermaid
+flowchart TD
+  A([DELIVERED]) --> W{inside the product's<br/>return window?}
+  W -->|no| X([refused])
+  W -->|yes| Q([RETURN_REQUESTED])
+  Q --> D{seller or admin}
+  D -->|rejects| RJ([RETURN_REJECTED, sale stands])
+  D -->|approves| AP([RETURNED])
+  AP --> M([refund the buyer, reverse seller, platform and rider earnings])
+```
+
+Stock is **not** restored after a customer return. That is still to be decided.
+
+## 10. Safety nets
+
+The watchdog runs every minute. Times come from the `watchdog` setting and can be changed without a deploy.
+
+| What is stuck | After | What happens |
+|---------------|-------|--------------|
+| Unpaid order | 15 min hold + 2 | Cancelled and restocked |
+| Seller has not answered | 3 min + 2 | Rejected, restocked, refunded |
+| No rider and no live offer | 1 min | Search restarted, up to 3 times, then `UNASSIGNED` and alert |
+| `UNASSIGNED` | 2 min | Alert |
+| Rider has not picked up | 10 min | Rider reminded, alert |
+| Still on the way | 60 min | Buyer told of the delay, alert |
+| Buyer not answering at the door | 10 min | Alert |
+| Anything older than 24 h | | Alert only, nothing changed automatically |
 
 ```mermaid
 flowchart LR
-  subgraph Rider availability
-    OFF[offline] -->|go online| ON[online]
-    ON -->|go offline| OFF
-    ON -->|claimed for a shipment| BUSY[busy]
-    BUSY -->|trip ends: delivered, failed,<br/>cancelled, rejected| ON
-    BUSY -.->|watchdog: trip missing or finished| ON
-    ON -->|no location ping for 30 s<br/>after 60 s grace| OFF
-  end
+  W[watchdog] -->|fixes| X[reject, cancel, restart search]
+  W -->|cannot fix| AL[alert ops]
+  RC[reconcile] --> L[post missing ledger]
+  RC --> FR[retry failed refunds]
+  RC --> MR[issue missing refunds]
+  SR[stale-riders] --> OFF[silent riders go offline]
+  SR --> BF[free riders stuck as busy]
+  AL --> OPS["admin: stuck list, assign, unassign,<br/>reset codes, goods returned, cancel"]
+  X & L & FR & MR & OPS --> EV[(delivery event log)]
 ```
 
-## 6. Failure recovery (planned)
+Every order's history is at `GET /admin/shipments/:id/events`. Health is at `/health/live` and `/health/ready`, and numbers at `/metrics`.
 
-```mermaid
-flowchart TD
-  subgraph Detect
-    W[Watchdog every 30-60 s]
-    J[Failed / stalled jobs]
-    H[Health + metrics]
-  end
-  subgraph Repair
-    RE[Re-enqueue assignment]
-    RJ[Reject / cancel + refund]
-    LG[Post missing ledger entries]
-    RR[Release stuck rider]
-  end
-  subgraph Record
-    EV[(DeliveryEvent log)]
-    AU[(AuditLog)]
-    AL[Alert to ops]
-  end
-  W --> RE & RJ & LG & RR
-  J --> AL
-  H --> AL
-  RE & RJ & LG & RR --> EV
-  RE & RJ & LG & RR -->|if still stuck| AL
-  AL --> OPS[Ops tools: reassign, mark failed, refund]
-  OPS --> AU
-  OPS --> EV
-```
+## 11. Scenario list
+
+Each group is covered by [the delivery scenarios](../tests/delivery/delivery.scenario.js) (`test-delivery.cmd`).
+
+| Group | Scenarios |
+|-------|-----------|
+| Happy paths | COD delivery, online delivery, full event trace, rider never sees the codes |
+| Seller | rejects, silent (job), silent (watchdog), one shop of two rejects |
+| Payment | expires, job lost, payment fails, money arrives late |
+| Cancellation | buyer before acceptance, buyer too late, admin before pickup, admin after pickup (seller or admin restocks) |
+| Rider search | rejects, ignores, nobody around, two riders at once, releases, lost search, admin unassigns |
+| Handover | wrong code, OTP or cash, lock after 5, double tap, step out of order |
+| Failed delivery | online refund and later restock, COD, wrong shop refused, gateway down |
+| Returns | approved return |
+| Money | missing ledger and refund repaired, remittance limit |
+| Operations | stuck list, alert once, health and metrics |
+
+Not covered by a scenario: checkout itself, a rejected return, sockets, and the real Razorpay API.
+
+## 12. Not built yet
+
+- **Waiting on a decision:** seller cancel after accepting, cash limit per rider, restocking after a customer return, alert channel, log service, push provider.
+- **To build:** return-to-store trip for the rider, no-show timer, rider SOS, push notifications, delivery photo, location checks, batched location updates, automatic reassignment of late riders.
