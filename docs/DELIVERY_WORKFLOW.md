@@ -184,6 +184,8 @@ Repeating a step that already happened (a double tap on a weak network) returns 
 
 When the socket is down the app can send buffered points to `POST /api/v1/rider/location` (up to 50, none older than 15 minutes). A pickup or delivery more than 250 m from the shop or door goes through and is logged as `HANDOVER_FAR` for ops to review.
 
+`GET /api/v1/rider/current` gives the rider the shop's address on an offer. Once assigned it gives the shop's and customer's addresses and phone numbers, until the shipment is delivered, failed or cancelled.
+
 ## 8. Cancellation, refunds and stock
 
 The buyer can cancel while the shipment is `PLACED` or `ACCEPTED`. Admin can cancel at any point.
@@ -262,9 +264,10 @@ Each group is covered by [the delivery scenarios](../tests/delivery/delivery.sce
 | Rider search | rejects, ignores, nobody around, two riders at once, releases, lost search, admin unassigns |
 | Handover | wrong code, OTP or cash, lock after 5, double tap, retried accept, resent request with the same key, step out of order |
 | Location | buffered points sent twice, handover far away, handover in the right place |
+| Rider details | shop only on an offer, contacts during the trip only, nothing for another rider |
 | Failed delivery | online refund and later restock, COD, wrong shop refused, gateway down |
 | Returns | approved return |
-| Money | missing ledger and refund repaired, remittance limit |
+| Money | missing ledger and refund repaired, remittance limit, rider paid once, undeposited cash taken off, two batches at once, UPI ID kept private |
 | Operations | stuck list, alert once, health and metrics |
 
 Not covered by a scenario: checkout itself, a rejected return, sockets, and the real Razorpay API.

@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { getRedis } from '../../config/redis.js';
 import { EVENT, recordEvent } from '../deliveryEvents/service.js';
 import { AppError } from '../../utils/AppError.js';
 import { logger } from '../../utils/logger.js';
@@ -167,37 +168,57 @@ export async function sellerStatement(sellerId) {
   return { balancePaise: await balancePaise('seller', sellerId), rows };
 }
 
+const BATCH_LOCK = 'lock:payout-batch';
+const BATCH_LOCK_SEC = 10 * 60;
+
 /**
+ * Create a pending payout for every seller and rider who is owed money. A rider's balance is their
+ * pay minus the cash they still hold, so COD cash they have not deposited is taken off first, and a
+ * rider who holds more than they earned gets nothing until they deposit it.
  * @param {Date} periodStart
  * @param {Date} periodEnd
  * @param {{ actorId: string, ip: string }} actor
  */
 export async function createPayoutBatch(periodStart, periodEnd, actor) {
-  const sellers = await Seller.find({ status: 'approved' }).select('_id').lean();
-  const created = [];
-  for (const seller of sellers) {
-    // The ledger balance already has paid payouts taken off (see setPayoutStatus), so only
-    // payouts still waiting to be paid are held back here. Subtracting paid ones again would
-    // underpay the seller, and ignoring waiting ones would pay the same money twice.
-    const balance = await balancePaise('seller', String(seller._id));
-    const waiting = await Payout.aggregate([
-      { $match: { accountType: 'seller', accountId: seller._id, status: { $in: ['pending', 'approved'] } } },
-      { $group: { _id: null, total: { $sum: '$amountPaise' } } },
-    ]);
-    const due = balance - (waiting[0]?.total ?? 0);
-    if (due <= 0) continue;
-    const payout = await Payout.create({ accountType: 'seller', accountId: seller._id, amountPaise: due, periodStart, periodEnd });
-    created.push(payout);
+  // Two batches running together would each see the same money as unpaid and owe it twice.
+  const redis = getRedis();
+  if (!(await redis.set(BATCH_LOCK, '1', 'EX', BATCH_LOCK_SEC, 'NX'))) {
+    throw new AppError('PAYOUT_BATCH_RUNNING', 'A payout batch is already being created.', 409);
   }
-  await writeAudit({
-    actorId: actor.actorId,
-    action: 'payout.batch',
-    entityType: 'Payout',
-    entityId: 'batch',
-    after: { count: created.length, totalPaise: created.reduce((sum, row) => sum + row.amountPaise, 0), periodStart, periodEnd },
-    ip: actor.ip,
-  });
-  return created;
+  try {
+    const sellers = await Seller.find({ status: 'approved' }).select('_id').lean();
+    // Suspended riders are still owed for the work they did.
+    const riders = await Rider.find().select('_id').lean();
+    const accounts = [
+      ...sellers.map((row) => ({ accountType: 'seller', accountId: row._id })),
+      ...riders.map((row) => ({ accountType: 'rider', accountId: row._id })),
+    ];
+    const created = [];
+    for (const { accountType, accountId } of accounts) {
+      // The ledger balance already has paid payouts taken off (see setPayoutStatus), so only
+      // payouts still waiting to be paid are held back here. Subtracting paid ones again would
+      // underpay, and ignoring waiting ones would pay the same money twice.
+      const balance = await balancePaise(accountType, String(accountId));
+      const waiting = await Payout.aggregate([
+        { $match: { accountType, accountId, status: { $in: ['pending', 'approved'] } } },
+        { $group: { _id: null, total: { $sum: '$amountPaise' } } },
+      ]);
+      const due = balance - (waiting[0]?.total ?? 0);
+      if (due <= 0) continue;
+      created.push(await Payout.create({ accountType, accountId, amountPaise: due, periodStart, periodEnd }));
+    }
+    await writeAudit({
+      actorId: actor.actorId,
+      action: 'payout.batch',
+      entityType: 'Payout',
+      entityId: 'batch',
+      after: { count: created.length, totalPaise: created.reduce((sum, row) => sum + row.amountPaise, 0), periodStart, periodEnd },
+      ip: actor.ip,
+    });
+    return created;
+  } finally {
+    await redis.del(BATCH_LOCK);
+  }
 }
 
 /**

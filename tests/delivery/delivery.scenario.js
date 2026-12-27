@@ -369,6 +369,41 @@ describe('location', () => {
   });
 });
 
+describe('what the rider is told', () => {
+  const current = async (who) => (await get(who.user, '/rider/current')).body.data;
+
+  it('sees only the shop on an offer', async () => {
+    const world = await placeOrder();
+    const who = await makeRider();
+    await sellerDoes(world, 'accept');
+    await offerFor(world.shipment, who);
+    const { offer } = await current(who);
+    expect(offer.pickup).toMatchObject({ name: 'Store', line1: '1 Road' });
+    expect(JSON.stringify(offer)).not.toMatch(/Asha|Buyer street|9111111111|9000000000/);
+  });
+
+  it('gets both addresses and phone numbers during the trip, and loses them after', async () => {
+    const world = await placeOrder();
+    const who = await makeRider();
+    await toPickedUp(world, who);
+    const { shipment } = await current(who);
+    expect(shipment.pickup).toMatchObject({ name: 'Store', phone: '9000000000', line1: '1 Road' });
+    expect(shipment.dropoff).toMatchObject({ name: 'Asha', phone: '9111111111', line1: 'Buyer street', pincode: '400002' });
+    expect(shipment.dropoff.location.coordinates).toHaveLength(2);
+    const delivered = await deliver(who, world, { codAmountPaise: SHIPMENT_TOTAL });
+    expect(JSON.stringify(delivered.body)).not.toContain('9111111111');
+    expect((await current(who)).shipment).toBeNull();
+  });
+
+  it('tells another rider nothing', async () => {
+    const world = await placeOrder();
+    const who = await makeRider();
+    const other = await makeRider({ offsetLat: 0.01 });
+    await toReady(world, who);
+    expect(JSON.stringify(await current(other))).not.toMatch(/9111111111|Buyer street/);
+  });
+});
+
 describe('failed delivery', () => {
   it('online: full refund at once, stock only when the shopkeeper says it is back', async () => {
     const world = await placeOrder({ method: 'ONLINE' });
@@ -451,6 +486,66 @@ describe('money repair and cash', () => {
     await expect(recordRemittance(String(who.rider._id), SHIPMENT_TOTAL + 1, actor, '')).rejects.toBeTruthy();
     await recordRemittance(String(who.rider._id), SHIPMENT_TOTAL, actor, '');
     expect((await rider(who)).cashInHandPaise).toBe(0);
+  });
+});
+
+describe('rider payouts', () => {
+  const PAY = 3100; // base 2500 plus 600 for the one kilometre
+  const batch = (world) => post(world.admin, '/admin/payouts', { periodStart: '2026-01-01', periodEnd: '2027-01-01' });
+  const riderRows = (res) => res.body.data.filter((row) => row.accountType === 'rider');
+  const earnings = async (who) => (await get(who.user, '/rider/earnings')).body.data;
+
+  async function delivered(method = 'ONLINE') {
+    const world = await placeOrder({ method });
+    const who = await makeRider();
+    await toPickedUp(world, who);
+    await deliver(who, world, method === 'COD' ? { codAmountPaise: SHIPMENT_TOTAL } : {});
+    return { world, who };
+  }
+
+  it('owes the rider once, and paying it clears the balance', async () => {
+    const { world, who } = await delivered();
+    const [payout] = riderRows(await batch(world));
+    expect(payout.amountPaise).toBe(PAY);
+    expect(riderRows(await batch(world))).toEqual([]);
+    await ok(world.admin, `/admin/payouts/${payout._id}/paid`, { utr: 'UTR1' });
+    await ok(world.admin, `/admin/payouts/${payout._id}/paid`, { utr: 'UTR1' });
+    const mine = await earnings(who);
+    expect(mine.balancePaise).toBe(0);
+    expect(mine.payouts).toEqual([expect.objectContaining({ amountPaise: PAY, status: 'paid', utr: 'UTR1' })]);
+    expect(riderRows(await batch(world))).toEqual([]);
+  });
+
+  it('takes undeposited cash off first, and pays once it is handed in', async () => {
+    const { world, who } = await delivered('COD');
+    expect(riderRows(await batch(world))).toEqual([]);
+    await recordRemittance(String(who.rider._id), SHIPMENT_TOTAL, { actorId: String(world.admin._id), ip: '127.0.0.1' }, '');
+    expect(riderRows(await batch(world)).map((row) => row.amountPaise)).toEqual([PAY]);
+  });
+
+  it('keeps the UPI ID encrypted and shows it in full only to an admin paying it', async () => {
+    const { world, who } = await delivered();
+    const put = (upiId) => request(h.app).put('/api/v1/rider/payout-method').set('Cookie', h.cookie(who.user)).send({ upiId });
+    expect((await put('not-a-upi')).status).toBe(400);
+    expect((await put('ravi.k@okbank')).body.data.upiId).toBe('ra***@okbank');
+    const stored = await Rider.collection.findOne({ _id: who.rider._id });
+    expect(stored.payoutUpiEnc).not.toContain('ravi');
+
+    const [payout] = riderRows(await batch(world));
+    const open = riderRows(await get(world.admin, '/admin/payouts'))[0];
+    expect(open.payTo.upiId).toBe('ravi.k@okbank');
+    await ok(world.admin, `/admin/payouts/${payout._id}/paid`, { utr: 'UTR2' });
+    expect(riderRows(await get(world.admin, '/admin/payouts'))[0].payTo).toBeUndefined();
+
+    for (const url of ['/rider/current', '/rider/earnings']) {
+      expect(JSON.stringify((await get(who.user, url)).body)).not.toMatch(/ravi|payoutUpiEnc/);
+    }
+  });
+
+  it('two batches at once never owe the same money twice', async () => {
+    const { world, who } = await delivered();
+    await Promise.all([batch(world), batch(world)]);
+    expect((await earnings(who)).payouts).toHaveLength(1);
   });
 });
 

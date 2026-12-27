@@ -10,6 +10,9 @@ const riderSchema = new mongoose.Schema(
     status: { type: String, enum: ['pending', 'approved', 'suspended'], default: 'pending' },
     availability: { type: String, enum: ['offline', 'online', 'busy'], default: 'offline' },
     currentShipmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Shipment' },
+    // Left out of every query unless asked for, so it cannot slip into a rider listing.
+    payoutUpiEnc: { type: String, select: false },
+    payoutUpiUpdatedAt: { type: Date },
     cashInHandPaise: { type: Number, default: 0 },
     ratingAvg: { type: Number, default: 0 },
     ratingCount: { type: Number, default: 0 },

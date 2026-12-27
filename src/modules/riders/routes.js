@@ -3,9 +3,10 @@ import { idempotent } from '../../middlewares/idempotency.js';
 import { requireAuth } from '../../middlewares/requireAuth.js';
 import { validate } from '../../middlewares/validate.js';
 import { sendOk } from '../../utils/apiResponse.js';
+import { setPayoutUpi } from './payoutMethod.js';
 import { ingestLocationBatch } from './locationBatch.js';
 import { applyRider, currentTrip, riderAction, riderEarnings, setAvailability } from './service.js';
-import { actionSchema, applySchema, availabilitySchema, locationBatchSchema } from './validation.js';
+import { actionSchema, applySchema, availabilitySchema, locationBatchSchema, payoutMethodSchema } from './validation.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -21,6 +22,9 @@ router.get('/current', async (req, res) => {
 });
 router.get('/earnings', async (req, res) => {
   sendOk(res, await riderEarnings(req.user.id));
+});
+router.put('/payout-method', validate(payoutMethodSchema), async (req, res) => {
+  sendOk(res, await setPayoutUpi(req.user.id, req.validated.body.upiId, req.ip));
 });
 router.post('/location', validate(locationBatchSchema), async (req, res) => {
   sendOk(res, await ingestLocationBatch(req.user.id, req.validated.body.points));

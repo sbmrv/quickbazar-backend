@@ -11,8 +11,10 @@ const h = vi.hoisted(() => ({
   shipment: { find: vi.fn() },
   getSetting: vi.fn(),
   writeAudit: vi.fn(),
+  redis: { set: vi.fn(), del: vi.fn() },
 }));
 
+vi.mock('../../config/redis.js', () => ({ getRedis: () => h.redis }));
 vi.mock('../../utils/logger.js', () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() } }));
 vi.mock('../deliveryEvents/service.js', async () => ({ EVENT: (await import('../deliveryEvents/types.js')).EVENT, recordEvent: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../audit/service.js', () => ({ writeAudit: h.writeAudit }));
@@ -155,6 +157,28 @@ describe('recordRemittance', () => {
 });
 
 describe('createPayoutBatch', () => {
+  beforeEach(() => {
+    h.redis.set.mockResolvedValue('OK');
+    h.rider.find = vi.fn(() => ({ select: () => ({ lean: async () => [] }) }));
+  });
+
+  it('pays riders from their own balance', async () => {
+    h.seller.find.mockReturnValue({ select: () => ({ lean: async () => [] }) });
+    h.rider.find = vi.fn(() => ({ select: () => ({ lean: async () => [{ _id: 'rid1' }] }) }));
+    h.ledger.find.mockReturnValue({ lean: async () => [{ direction: 'credit', amountPaise: 3100 }] });
+    h.payout.aggregate.mockResolvedValue([]);
+    h.payout.create.mockImplementation(async (row) => row);
+    const created = await createPayoutBatch(new Date(), new Date(), actor);
+    expect(created).toEqual([expect.objectContaining({ accountType: 'rider', accountId: 'rid1', amountPaise: 3100 })]);
+  });
+
+  it('refuses to run while another batch is being created', async () => {
+    h.redis.set.mockResolvedValue(null);
+    await expect(createPayoutBatch(new Date(), new Date(), actor)).rejects.toMatchObject({ code: 'PAYOUT_BATCH_RUNNING' });
+    expect(h.payout.create).not.toHaveBeenCalled();
+    expect(h.redis.del).not.toHaveBeenCalled();
+  });
+
   it('holds back only payouts still waiting, because paid ones are already off the ledger balance', async () => {
     h.seller.find.mockReturnValue({ select: () => ({ lean: async () => [{ _id: 'sel1' }] }) });
     h.ledger.find.mockReturnValue({ lean: async () => [{ direction: 'credit', amountPaise: 5000 }, { direction: 'debit', amountPaise: 1000 }] });

@@ -6,6 +6,7 @@ import { writeAudit } from '../audit/service.js';
 import { User } from '../auth/model.js';
 import { Order, Shipment } from '../orders/model.js';
 import { toShipmentView, transitionShipment } from '../shipments/service.js';
+import { Payout } from '../ledger/model.js';
 import { balancePaise } from '../ledger/service.js';
 import { respondToOffer } from '../../jobs/assignment.js';
 import { EVENT, recordEvent } from '../deliveryEvents/service.js';
@@ -13,6 +14,8 @@ import { Store } from '../stores/model.js';
 import { claimShipmentForRider } from './claim.js';
 import { checkHandoverPlace } from './geofence.js';
 import { riderGeoKey } from './geoKey.js';
+import { maskedPayoutUpi } from './payoutMethod.js';
+import { offerPickup, tripContacts } from './tripDetails.js';
 import { verifyHandoverCode } from './handover.js';
 import { Rider } from './model.js';
 import { unassignRider } from './unassign.js';
@@ -100,10 +103,19 @@ export async function currentTrip(userId) {
         'assignment.offers': { $elemMatch: { riderId: rider._id, response: 'pending', expiresAt: { $gt: new Date() } } },
       }).lean();
   const offer = offered?.assignment.offers.find((row) => String(row.riderId) === String(rider._id) && row.response === 'pending');
+  const contacts = shipment && rider.status === 'approved' ? await tripContacts(shipment, rider._id) : { pickup: null, dropoff: null };
   return {
     rider,
-    shipment: shipment ? toShipmentView(shipment, 'rider') : null,
-    offer: offer ? { shipmentId: String(offered._id), storeId: String(offered.storeId), distanceKm: offered.distanceKm, expiresAt: offer.expiresAt } : null,
+    shipment: shipment ? { ...toShipmentView(shipment, 'rider'), ...contacts } : null,
+    offer: offer
+      ? {
+          shipmentId: String(offered._id),
+          storeId: String(offered.storeId),
+          distanceKm: offered.distanceKm,
+          expiresAt: offer.expiresAt,
+          pickup: await offerPickup(offered.storeId),
+        }
+      : null,
   };
 }
 
@@ -214,7 +226,21 @@ export async function manualAssign(shipmentId, riderId, actor) {
 export async function riderEarnings(userId) {
   const rider = await Rider.findOne({ userId }).lean();
   if (!rider) throw new AppError('RIDER_REQUIRED', 'Ask an admin to approve your rider profile.', 403);
-  return { cashInHandPaise: rider.cashInHandPaise, balancePaise: await balancePaise('rider', String(rider._id)) };
+  const payouts = await Payout.find({ accountType: 'rider', accountId: rider._id }).sort({ createdAt: -1 }).limit(20).lean();
+  return {
+    cashInHandPaise: rider.cashInHandPaise,
+    payoutUpiId: await maskedPayoutUpi(rider._id),
+    balancePaise: await balancePaise('rider', String(rider._id)),
+    payouts: payouts.map((row) => ({
+      id: String(row._id),
+      amountPaise: row.amountPaise,
+      status: row.status,
+      utr: row.utr,
+      periodStart: row.periodStart,
+      periodEnd: row.periodEnd,
+      createdAt: row.createdAt,
+    })),
+  };
 }
 
 export async function listRiders() {

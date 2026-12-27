@@ -126,7 +126,7 @@ export async function placeOrder({ method = 'COD', shops = 1, paid = method === 
   const order = await Order.create({
     orderNumber: `QB${n}`,
     buyerId: buyer._id,
-    addressSnapshot: { line1: 'Buyer street', location: { type: 'Point', coordinates: [STORE_POINT.lng, STORE_POINT.lat] } },
+    addressSnapshot: { name: 'Asha', phone: '9111111111', line1: 'Buyer street', city: 'Mumbai', pincode: '400002', location: { type: 'Point', coordinates: [STORE_POINT.lng, STORE_POINT.lat] } },
     pricing: { itemTotal: ITEM_PRICE * QTY * shops, deliveryFee: DELIVERY_FEE * shops, handlingFee: 0, smallCartFee: 0, codFee: 0, grandTotal: total },
     paymentMethod: method,
     paymentStatus: paid ? 'paid' : 'pending',
@@ -183,7 +183,7 @@ export async function placeOrder({ method = 'COD', shops = 1, paid = method === 
 
 // --- acting through the real API ---------------------------------------------------------------
 
-const cookie = (user) => `${ACCESS_COOKIE}=${signAccessToken(String(user._id))}`;
+export const cookie = (user) => `${ACCESS_COOKIE}=${signAccessToken(String(user._id))}`;
 
 export function post(user, url, body = {}, headers = {}) {
   return request(app).post(`/api/v1${url}`).set('Cookie', cookie(user)).set(headers).send(body);

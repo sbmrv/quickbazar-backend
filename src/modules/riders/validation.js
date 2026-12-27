@@ -22,6 +22,12 @@ export const locationBatchSchema = z.object({
   params: empty,
 });
 
+export const payoutMethodSchema = z.object({
+  body: z.object({ upiId: z.string().trim().max(100).regex(/^[a-z0-9._-]{2,}@[a-z][a-z0-9]{1,}$/i, 'Enter a UPI ID such as name@bank') }).strict(),
+  query: empty,
+  params: empty,
+});
+
 export const applySchema = z.object({
   body: z
     .object({

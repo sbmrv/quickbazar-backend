@@ -181,7 +181,8 @@ router.post('/returns/:id/reject', async (req, res) => {
 router.get('/payouts', async (req, res) => {
   const { sendOk } = await import('../../utils/apiResponse.js');
   const { Payout } = await import('../ledger/model.js');
-  sendOk(res, await Payout.find().sort({ createdAt: -1 }).limit(50).lean());
+  const { withPayTo } = await import('../riders/payoutMethod.js');
+  sendOk(res, await withPayTo(await Payout.find().sort({ createdAt: -1 }).limit(50).lean()));
 });
 router.post('/payouts', async (req, res) => {
   const { sendOk } = await import('../../utils/apiResponse.js');
