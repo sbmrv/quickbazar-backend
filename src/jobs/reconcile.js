@@ -24,7 +24,7 @@ export async function runReconcile() {
 
 export function startReconcileWorker() {
   const worker = new Worker('reconcile', async () => runReconcile(), { connection: createBullConnection() });
-  queue.add('sweep', {}, { repeat: { every: 5 * 60_000 }, jobId: 'reconcile' }).catch((err) => {
+  queue.upsertJobScheduler('reconcile', { every: 5 * 60_000 }, { name: 'sweep' }).catch((err) => {
     logger.error({ err }, 'could not schedule the reconcile job');
   });
   return attachWorkerLogging(worker, 'reconcile');

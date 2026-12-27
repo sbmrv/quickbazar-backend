@@ -26,5 +26,5 @@ export async function unassignRider(shipment, { actor, reason }) {
   await recordEvent(EVENT.RIDER_RELEASED, { severity: 'warn', shipmentId: shipment._id, orderId: shipment.orderId, riderId, actor, meta: { reason } });
   const { enqueueAssignment } = await import('../../jobs/assignment.js');
   // If the queue is down the watchdog restarts the search.
-  await enqueueAssignment(String(shipment._id), `release:${Date.now()}`).catch(() => {});
+  await enqueueAssignment(String(shipment._id), `release-${Date.now()}`).catch(() => {});
 }

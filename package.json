@@ -11,6 +11,7 @@
     "load:discovery": "node scripts/load-discovery.js",
     "simulate:rider": "node scripts/simulate-rider.js",
     "test": "vitest run",
+    "test:delivery": "node scripts/test-delivery.mjs",
     "lint": "eslint .",
     "format": "prettier --write ."
   },

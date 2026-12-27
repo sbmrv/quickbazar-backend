@@ -4,7 +4,7 @@ import { REDACT_CENSOR, REDACT_PATHS } from './logRedaction.js';
 import { getContext } from './requestContext.js';
 
 export const logger = pino({
-  level: env.NODE_ENV === 'production' ? 'info' : 'debug',
+  level: env.LOG_LEVEL ?? (env.NODE_ENV === 'production' ? 'info' : 'debug'),
   redact: { paths: REDACT_PATHS, censor: REDACT_CENSOR },
   // Every line written during a request or job carries its requestId (and userId once known).
   mixin: () => getContext() ?? {},

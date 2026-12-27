@@ -131,7 +131,7 @@ export async function transitionShipment(shipment, to, actor, by, note = '', ext
     if (rider) emitRoom(`user:${rider.userId}`, 'rider:trip:cancelled', { shipmentId: String(current._id) });
   }
 
-  const restockFrom = ['PLACED', 'ACCEPTED', 'PACKING', 'PAYMENT_PENDING'];
+  const restockFrom = ['PLACED', 'ACCEPTED', 'PACKING', 'READY_FOR_PICKUP', 'PAYMENT_PENDING'];
   if ((to === 'REJECTED' || to === 'CANCELLED') && restockFrom.includes(previous)) {
     for (const item of current.items) {
       await restockLine(null, { productId: item.productId, sku: item.sku, qty: item.qty });
@@ -215,30 +215,39 @@ export async function sellerTransition(sellerUserId, shipmentId, to, note = '') 
   return toShipmentView(await transitionShipment(shipment, to, 'seller', sellerUserId, note), 'seller');
 }
 
-/**
- * The seller confirms that goods from a failed delivery are back in the shop. Only then do they go
- * back on sale: until this is called the units stay reserved. The mark and the restock commit
- * together, and calling it again changes nothing.
- * @param {string} sellerUserId
- * @param {string} shipmentId
- */
-export async function markGoodsReturned(sellerUserId, shipmentId) {
-  const seller = await Seller.findOne({ userId: sellerUserId, status: 'approved' }).lean();
-  if (!seller) throw new AppError('SELLER_REQUIRED', 'Apply to sell before continuing.', 403);
-  const shipment = mongoose.isValidObjectId(shipmentId) ? await Shipment.findOne({ _id: shipmentId, sellerId: seller._id }) : null;
-  if (!shipment) throw new AppError('NOT_FOUND', 'Shipment not found.', 404);
-  if (shipment.status !== 'DELIVERY_FAILED') {
-    throw new AppError('NOTHING_TO_RETURN', 'Only goods from a failed delivery can be marked as returned.', 409);
-  }
+/** Ended without a sale. */
+const UNSOLD = ['DELIVERY_FAILED', 'CANCELLED', 'REJECTED'];
 
+/**
+ * True when the goods left the shop and were never sold: a failed delivery, or a cancel or reject
+ * after the rider picked them up. Their stock stays reserved until someone confirms they are back.
+ * @param {Record<string, any>} shipment
+ */
+export function awaitsReturn(shipment) {
+  const statuses = (shipment.timeline ?? []).map((row) => row.status);
+  if (!UNSOLD.includes(shipment.status) || statuses.includes('DELIVERED')) return false;
+  return shipment.status === 'DELIVERY_FAILED' || statuses.includes('PICKED_UP');
+}
+
+/**
+ * Put returned goods back on sale. The mark and the restock commit together, and calling it again
+ * changes nothing.
+ * @param {Record<string, any>} shipment
+ * @param {{ kind: 'seller' | 'admin', id: string }} actor
+ * @returns {Promise<boolean>} true if this call restocked
+ */
+async function returnToStock(shipment, actor) {
+  if (!shipment.goodsReturnedAt && !awaitsReturn(shipment)) {
+    throw new AppError('NOTHING_TO_RETURN', 'There is no stock waiting to be returned for this shipment.', 409);
+  }
   const at = new Date();
   let restocked = false;
   const session = await mongoose.startSession();
   try {
     await session.withTransaction(async () => {
       const marked = await Shipment.updateOne(
-        { _id: shipment._id, status: 'DELIVERY_FAILED', goodsReturnedAt: null },
-        { $set: { goodsReturnedAt: at }, $push: { timeline: { status: 'DELIVERY_FAILED', at, by: sellerUserId, note: 'Goods returned to the store' } } },
+        { _id: shipment._id, status: shipment.status, goodsReturnedAt: null },
+        { $set: { goodsReturnedAt: at }, $push: { timeline: { status: shipment.status, at, by: actor.id, note: 'Goods returned to the store' } } },
         { session },
       );
       restocked = marked.modifiedCount === 1;
@@ -251,9 +260,37 @@ export async function markGoodsReturned(sellerUserId, shipmentId) {
     await session.endSession();
   }
   if (restocked) {
-    await recordEvent(EVENT.GOODS_RETURNED, { shipmentId: shipment._id, orderId: shipment.orderId, sellerId: seller._id, actor: { kind: 'seller', id: String(sellerUserId) } });
+    await recordEvent(EVENT.GOODS_RETURNED, { shipmentId: shipment._id, orderId: shipment.orderId, sellerId: shipment.sellerId, actor });
   }
+  return restocked;
+}
+
+/**
+ * The shopkeeper confirms the goods are back in their shop.
+ * @param {string} sellerUserId
+ * @param {string} shipmentId
+ */
+export async function markGoodsReturned(sellerUserId, shipmentId) {
+  const seller = await Seller.findOne({ userId: sellerUserId, status: 'approved' }).lean();
+  if (!seller) throw new AppError('SELLER_REQUIRED', 'Apply to sell before continuing.', 403);
+  const shipment = mongoose.isValidObjectId(shipmentId) ? await Shipment.findOne({ _id: shipmentId, sellerId: seller._id }) : null;
+  if (!shipment) throw new AppError('NOT_FOUND', 'Shipment not found.', 404);
+  await returnToStock(shipment, { kind: 'seller', id: String(sellerUserId) });
   return toShipmentView((await Shipment.findById(shipment._id)) ?? shipment, 'seller');
+}
+
+/**
+ * The same confirmation from an admin, for example when the shopkeeper cannot do it.
+ * @param {string} shipmentId
+ * @param {{ actorId: string, ip: string }} actor
+ */
+export async function adminMarkGoodsReturned(shipmentId, actor) {
+  const shipment = mongoose.isValidObjectId(shipmentId) ? await Shipment.findById(shipmentId) : null;
+  if (!shipment) throw new AppError('NOT_FOUND', 'Shipment not found.', 404);
+  if (await returnToStock(shipment, { kind: 'admin', id: String(actor.actorId) })) {
+    await writeAudit({ actorId: actor.actorId, action: 'shipment.goods_returned', entityType: 'Shipment', entityId: String(shipment._id), after: { restocked: true }, ip: actor.ip });
+  }
+  return toShipmentView((await Shipment.findById(shipment._id)) ?? shipment, 'admin');
 }
 
 /**

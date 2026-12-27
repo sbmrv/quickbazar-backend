@@ -42,7 +42,8 @@ async function checkRedis() {
 async function checkJob({ queue, worker }) {
   if (worker && !worker.isRunning()) return false;
   if (!queue) return true;
-  const client = await queue.client;
+  // BullMQ keeps the connection on the queue's backend, not on the queue itself.
+  const client = await queue.getBackend().client;
   return client?.status === 'ready';
 }
 

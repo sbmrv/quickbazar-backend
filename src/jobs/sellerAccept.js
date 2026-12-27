@@ -13,7 +13,7 @@ registerJob('seller-accept', { queue });
  * @param {number} delaySec
  */
 export async function scheduleSellerAccept(shipmentId, delaySec) {
-  await queue.add('timeout', { shipmentId }, { delay: Math.max(1, delaySec) * 1000, jobId: `accept:${shipmentId}` });
+  await queue.add('timeout', { shipmentId }, { delay: Math.max(1, delaySec) * 1000, jobId: `accept-${shipmentId}` });
 }
 
 export function startSellerAcceptWorker() {

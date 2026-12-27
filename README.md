@@ -112,3 +112,9 @@ Diagrams are in [docs/DELIVERY_WORKFLOW.md](docs/DELIVERY_WORKFLOW.md).
 ## Known gaps
 
 This is work in progress. The delivery plan lists the money-handling bugs to fix first, and the security list covers rate limiting, webhook handling and production config checks. Review both before deploying.
+
+## Delivery regression tests
+
+Start Docker Desktop, then double-click `test-delivery.cmd` (or run `npm run test:delivery`). It starts throwaway MongoDB and Redis containers on ports 27018 and 6390, runs the end-to-end scenarios in `tests/delivery/`, and removes the containers. The first run downloads the `mongo:7` and `redis:7-alpine` images.
+
+Checkout, sockets, push and the real Razorpay API are not covered. When delivery behaviour changes, add or update a scenario in the same commit.

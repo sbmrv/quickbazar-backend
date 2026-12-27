@@ -16,7 +16,7 @@ export function startWatchdogWorker() {
     },
     { connection: createBullConnection() },
   );
-  queue.add('sweep', {}, { repeat: { every: 60_000 }, jobId: 'watchdog' }).catch((err) => {
+  queue.upsertJobScheduler('watchdog', { every: 60_000 }, { name: 'sweep' }).catch((err) => {
     logger.error({ err }, 'could not schedule the watchdog');
   });
   return attachWorkerLogging(worker, 'watchdog');

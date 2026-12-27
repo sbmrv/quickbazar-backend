@@ -116,7 +116,7 @@ async function restartSearch(shipment, maxRetries) {
     await note(shipment, 'no_rider_offer', 'marked unassigned', { alert: true });
   } else {
     const { enqueueAssignment } = await import('../../jobs/assignment.js');
-    await enqueueAssignment(String(shipment._id), `watchdog:${retries + 1}`);
+    await enqueueAssignment(String(shipment._id), `watchdog-${retries + 1}`);
     await note(shipment, 'no_rider_offer', 'restarted the rider search');
   }
   return true;

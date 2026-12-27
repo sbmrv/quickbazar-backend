@@ -24,9 +24,9 @@ registerJob('assignment', { queue });
 /**
  * @param {string} shipmentId
  */
-export async function enqueueAssignment(shipmentId, suffix = '0:0') {
+export async function enqueueAssignment(shipmentId, suffix = '0-0') {
   // A job that failed for good keeps its id, so a restart passes a new suffix to avoid being dropped.
-  await queue.add('offer', { shipmentId, step: 0, cursor: 0 }, { jobId: `assign:${shipmentId}:${suffix}` });
+  await queue.add('offer', { shipmentId, step: 0, cursor: 0 }, { jobId: `assign-${shipmentId}-${suffix}` });
 }
 
 export function startAssignmentWorker() {
@@ -87,7 +87,7 @@ async function offerNext(data) {
     }
   }
   if (!chosen) {
-    await queue.add('offer', { shipmentId: data.shipmentId, step: data.step + 1, cursor: 0 }, { jobId: `assign:${data.shipmentId}:${data.step + 1}` });
+    await queue.add('offer', { shipmentId: data.shipmentId, step: data.step + 1, cursor: 0 }, { jobId: `assign-${data.shipmentId}-${data.step + 1}` });
     return;
   }
   const expiresAt = new Date(Date.now() + (settings.offerTimeoutSec ?? 25) * 1000);
@@ -110,7 +110,7 @@ async function offerNext(data) {
   await queue.add(
     'expire',
     { shipmentId: data.shipmentId, riderId: String(chosen._id), step: data.step },
-    { delay: (settings.offerTimeoutSec ?? 25) * 1000, jobId: `offer:${shipment._id}:${chosen._id}` },
+    { delay: (settings.offerTimeoutSec ?? 25) * 1000, jobId: `offer-${shipment._id}-${chosen._id}` },
   );
 }
 
@@ -131,7 +131,7 @@ async function expireOffer(data) {
   const rider = await Rider.findById(data.riderId).lean();
   if (rider) emitRoom(`user:${rider.userId}`, 'rider:offer:expired', { shipmentId: data.shipmentId });
   await notifyUser(rider?.userId, { title: 'Offer expired', body: 'Looking for another rider.', refType: 'shipment', refId: data.shipmentId }).catch(() => {});
-  await queue.add('offer', { shipmentId: data.shipmentId, step: data.step, cursor: 0 }, { jobId: `assign:${data.shipmentId}:${data.step}:next:${data.riderId}` });
+  await queue.add('offer', { shipmentId: data.shipmentId, step: data.step, cursor: 0 }, { jobId: `assign-${data.shipmentId}-${data.step}-next-${data.riderId}` });
 }
 
 /**
@@ -179,7 +179,7 @@ export async function respondToOffer(userId, shipmentId, accept) {
     actor: { kind: 'rider', id: String(userId) },
   });
   if (!accept) {
-    await queue.add('offer', { shipmentId, step: 0, cursor: 0 }, { jobId: `assign:${shipmentId}:reject:${rider._id}` });
+    await queue.add('offer', { shipmentId, step: 0, cursor: 0 }, { jobId: `assign-${shipmentId}-reject-${rider._id}` });
   }
   return shipment;
 }

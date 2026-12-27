@@ -16,7 +16,7 @@ export async function schedulePaymentHold(orderId, delayMinutes) {
   await queue.add(
     'expire',
     { orderId },
-    { delay: Math.max(1, delayMinutes) * 60 * 1000, jobId: `hold:${orderId}` },
+    { delay: Math.max(1, delayMinutes) * 60 * 1000, jobId: `hold-${orderId}` },
   );
 }
 

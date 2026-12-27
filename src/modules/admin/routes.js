@@ -28,7 +28,7 @@ import {
 import { listSettingsHandler, updateSettingHandler } from '../settings/controller.js';
 import { updateSettingSchema } from '../settings/validation.js';
 import { getAdminOrder, listAdminOrders } from '../orders/service.js';
-import { adminTransition } from '../shipments/service.js';
+import { adminMarkGoodsReturned, adminTransition } from '../shipments/service.js';
 import { listOrdersSchema } from '../checkout/validation.js';
 import opsRoutes from '../ops/routes.js';
 import { uploadImageHandler } from '../uploads/controller.js';
@@ -116,6 +116,10 @@ router.post('/shipments/:id/cancel', async (req, res) => {
 router.post('/shipments/:id/mark-delivered', async (req, res) => {
   const { sendOk } = await import('../../utils/apiResponse.js');
   sendOk(res, await adminTransition(req.params.id, 'DELIVERED', 'Marked delivered by admin', actorFrom(req)));
+});
+router.post('/shipments/:id/goods-returned', async (req, res) => {
+  const { sendOk } = await import('../../utils/apiResponse.js');
+  sendOk(res, await adminMarkGoodsReturned(req.params.id, actorFrom(req)));
 });
 router.post('/shipments/:id/assign-rider', async (req, res) => {
   const { sendOk } = await import('../../utils/apiResponse.js');

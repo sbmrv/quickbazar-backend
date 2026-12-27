@@ -36,6 +36,8 @@ const envSchema = z.object({
   GEOCODER: z.enum(['nominatim', 'google', 'mapbox', 'ola']).default('nominatim'),
   /** Set to expose GET /metrics to a scraper that sends it as a bearer token. */
   METRICS_TOKEN: z.preprocess(blankToUndefined, z.string().min(16).optional()),
+  /** Overrides the default log level (debug outside production, info in it). */
+  LOG_LEVEL: z.preprocess(blankToUndefined, z.enum(['silent', 'fatal', 'error', 'warn', 'info', 'debug', 'trace']).optional()),
   NOMINATIM_USER_AGENT: z.string().min(1).default('quickbazaar-dev (dev@localhost)'),
 });
 

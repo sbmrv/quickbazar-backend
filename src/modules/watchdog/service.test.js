@@ -72,7 +72,7 @@ describe('runWatchdog', () => {
   it('restarts a lost rider search, then gives up after the retry limit', async () => {
     stock({ waiting: [shipment('ACCEPTED', 5)] });
     await runWatchdog();
-    expect(h.enqueue).toHaveBeenCalledWith('s1', 'watchdog:1');
+    expect(h.enqueue).toHaveBeenCalledWith('s1', 'watchdog-1');
 
     h.enqueue.mockClear();
     stock({ waiting: [shipment('ACCEPTED', 5, { watchdog: { retries: 3 } })] });

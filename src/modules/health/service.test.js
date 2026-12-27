@@ -12,7 +12,7 @@ vi.mock('../../utils/logger.js', () => ({ logger: { warn: vi.fn() } }));
 const { getReadiness, isReady } = await import('./service.js');
 const { jobRegistry, registerJob } = await import('../../jobs/registry.js');
 
-const queue = (status) => ({ client: Promise.resolve({ status }) });
+const queue = (status) => ({ getBackend: () => ({ client: Promise.resolve({ status }) }) });
 const worker = (running) => ({ isRunning: () => running });
 
 beforeEach(() => {
@@ -47,7 +47,7 @@ describe('getReadiness', () => {
   it('answers down instead of hanging when Redis never replies', async () => {
     vi.useFakeTimers();
     h.ping.mockReturnValue(new Promise(() => {}));
-    registerJob('assignment', { queue: { client: new Promise(() => {}) } });
+    registerJob('assignment', { queue: { getBackend: () => ({ client: new Promise(() => {}) }) } });
     const pending = getReadiness();
     await vi.advanceTimersByTimeAsync(2000);
     expect(await pending).toEqual({ mongo: 'up', redis: 'down', queues: { assignment: 'down' } });

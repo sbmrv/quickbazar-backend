@@ -1,0 +1,21 @@
+# Throwaway databases for `npm run test:delivery`. Odd ports so they never clash with real ones.
+name: quickbazar-delivery-test
+services:
+  mongo:
+    image: mongo:7
+    command: ['--replSet', 'rs0', '--bind_ip_all']
+    ports: ['127.0.0.1:27018:27017']
+    healthcheck:
+      # Starts the single-node replica set on first boot; transactions need one.
+      test: ['CMD', 'mongosh', '--quiet', '--eval', "try { if (!db.hello().isWritablePrimary) quit(1) } catch (e) { quit(1) }; ", ]
+      interval: 2s
+      timeout: 10s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    ports: ['127.0.0.1:6390:6379']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 2s
+      timeout: 5s
+      retries: 30

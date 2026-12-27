@@ -22,7 +22,7 @@ describe('unassignRider', () => {
     expect(filter).toMatchObject({ _id: 's1', riderId: 'r1' });
     expect(update.$set.assignment.offers).toEqual([expect.objectContaining({ riderId: 'r1', response: 'released' })]);
     expect(h.releaseRider).toHaveBeenCalledWith('r1', 's1');
-    expect(h.enqueue).toHaveBeenCalledWith('s1', expect.stringMatching(/^release:/));
+    expect(h.enqueue).toHaveBeenCalledWith('s1', expect.stringMatching(/^release-/));
   });
 
   it('refuses once the goods have been picked up, leaving the rider busy', async () => {

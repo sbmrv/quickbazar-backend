@@ -17,7 +17,7 @@ export function startStaleRiderWorker() {
     },
     { connection: createBullConnection() },
   );
-  queue.add('sweep', {}, { repeat: { every: 60_000 }, jobId: 'stale-riders' }).catch((err) => {
+  queue.upsertJobScheduler('stale-riders', { every: 60_000 }, { name: 'sweep' }).catch((err) => {
     logger.error({ err }, 'could not schedule the stale rider sweep');
   });
   return attachWorkerLogging(worker, 'stale-riders');

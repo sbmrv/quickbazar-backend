@@ -37,7 +37,7 @@ vi.mock('../settings/service.js', () => ({ getSetting: vi.fn() }));
 vi.mock('../../jobs/sellerAccept.js', () => ({ scheduleSellerAccept: vi.fn() }));
 vi.mock('../../jobs/assignment.js', () => ({ enqueueAssignment: h.enqueueAssignment }));
 
-const { markGoodsReturned, transitionShipment, toShipmentView } = await import('./service.js');
+const { adminMarkGoodsReturned, awaitsReturn, markGoodsReturned, transitionShipment, toShipmentView } = await import('./service.js');
 
 const saved = (status, extra = {}) => ({
   _id: 'ship1',
@@ -203,6 +203,19 @@ describe('markGoodsReturned', () => {
     h.shipment.updateOne.mockResolvedValue({ modifiedCount: 0 });
     await markGoodsReturned('user1', id);
     expect(h.restockLine).not.toHaveBeenCalled();
+  });
+
+  it('lets an admin restore stock for a shipment cancelled after pickup', async () => {
+    h.shipment.findById.mockResolvedValue(saved('CANCELLED', { timeline: [{ status: 'PICKED_UP' }, { status: 'CANCELLED' }] }));
+    await adminMarkGoodsReturned(id, { actorId: 'admin1', ip: '1.1.1.1' });
+    expect(h.restockLine).toHaveBeenCalledTimes(1);
+  });
+
+  it('only counts goods that left the shop unsold', () => {
+    const trail = (status, ...statuses) => ({ status, timeline: statuses.map((s) => ({ status: s })) });
+    expect(awaitsReturn(trail('REJECTED', 'PICKED_UP', 'REJECTED'))).toBe(true);
+    expect(awaitsReturn(trail('CANCELLED', 'READY_FOR_PICKUP', 'CANCELLED'))).toBe(false);
+    expect(awaitsReturn(trail('CANCELLED', 'PICKED_UP', 'DELIVERED', 'CANCELLED'))).toBe(false);
   });
 
   it('refuses a shipment that did not fail delivery', async () => {

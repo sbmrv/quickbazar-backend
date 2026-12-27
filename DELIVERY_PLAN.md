@@ -46,7 +46,7 @@ Also fixed while doing this:
 - **The rider API returned the delivery OTP and pickup code.** Rider responses now use a view without them (`toShipmentView(..., 'rider')`), so a rider can no longer read the OTP from the API and skip the customer.
 - **Seller payouts were under-paid.** `createPayoutBatch` subtracted paid payouts a second time even though the ledger balance already excludes them. It now holds back only payouts still pending or approved.
 
-Still to do for money safety: a DB-backed integration run of the refund and ledger transactions (these use Mongo transactions and were tested with mocks only).
+Refund, ledger and remittance transactions are covered by the scenario suite against a real replica set. Razorpay itself is faked there and still needs a test-key run.
 
 ### Phase 1 and 2.1 status (branch `udit-fix`)
 
@@ -68,7 +68,7 @@ Still to do for money safety: a DB-backed integration run of the refund and ledg
 | 3 Failure flows | Started | Rider can `release` before pickup. **Waiting on you:** failed-delivery refund, return to store, seller cancel after accept, COD cap. |
 | 4 Rider app | Started | 5-attempt limit on pickup code and OTP, pending offer in `GET /rider/current`, `rider:trip:cancelled`. Not built: idempotency keys, batch location, push (needs a provider), proof of delivery, geofences. |
 | 5 Ops tooling | Started | `GET /admin/ops/stuck`, `POST /admin/shipments/:id/unassign-rider` and `/reset-codes`. Runbooks are not written. |
-| 6 Testing | Partly done | Unit tests and indexes, including one active shipment per rider. Not built: integration tests against a real Mongo replica set and Redis, fault injection, load test, CI. |
+| 6 Testing | Mostly done | Unit tests, indexes and 38 end-to-end scenarios against a real MongoDB replica set, Redis and BullMQ (`test-delivery.cmd` or `npm run test:delivery`). Not built: checkout in the scenarios, fault injection, load test, CI. |
 
 Before deploying: the new unique index fails to build if a rider already holds two active shipments, and an existing `DeliveryEvent` expiry index must be dropped first.
 
