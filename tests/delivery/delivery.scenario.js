@@ -300,6 +300,28 @@ describe('handover mistakes', () => {
     expect(await LedgerEntry.countDocuments({ type: 'seller_earning' })).toBe(1);
   });
 
+  it('a retried accept succeeds instead of saying the offer is gone', async () => {
+    const world = await placeOrder();
+    const who = await makeRider();
+    await sellerDoes(world, 'accept');
+    await offerFor(world.shipment, who);
+    expect((await riderDoes(who, world, 'accept')).status).toBe(200);
+    expect((await riderDoes(who, world, 'accept')).status).toBe(200);
+    expect(String((await reload(world.shipment)).riderId)).toBe(String(who.rider._id));
+  });
+
+  it('a resent request with the same key is answered once, so a wrong OTP counts once', async () => {
+    const world = await placeOrder({ method: 'ONLINE' });
+    const who = await makeRider();
+    await toPickedUp(world, who);
+    const headers = { 'Idempotency-Key': 'scenario-retry-0001' };
+    for (let i = 0; i < 8; i += 1) {
+      expect((await riderDoes(who, world, 'deliver', { otp: '0000' }, headers)).body.error.code).toBe('BAD_OTP');
+    }
+    // Eight sends, one attempt: the code is not locked.
+    expect((await deliver(who, world)).status).toBe(200);
+  });
+
   it('a step out of order is refused', async () => {
     const world = await placeOrder();
     const who = await makeRider();

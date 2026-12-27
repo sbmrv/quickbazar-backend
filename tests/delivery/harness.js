@@ -185,8 +185,8 @@ export async function placeOrder({ method = 'COD', shops = 1, paid = method === 
 
 const cookie = (user) => `${ACCESS_COOKIE}=${signAccessToken(String(user._id))}`;
 
-export function post(user, url, body = {}) {
-  return request(app).post(`/api/v1${url}`).set('Cookie', cookie(user)).send(body);
+export function post(user, url, body = {}, headers = {}) {
+  return request(app).post(`/api/v1${url}`).set('Cookie', cookie(user)).set(headers).send(body);
 }
 export function get(user, url) {
   return request(app).get(`/api/v1${url}`).set('Cookie', cookie(user));
@@ -199,7 +199,7 @@ export async function ok(user, url, body) {
 }
 
 export const sellerDoes = (world, action, body) => ok(world.user, `/seller/shipments/${world.shipment._id}/${action}`, body);
-export const riderDoes = (who, world, action, body) => post(who.user, `/rider/shipments/${world.shipment._id}/${action}`, body);
+export const riderDoes = (who, world, action, body, headers) => post(who.user, `/rider/shipments/${world.shipment._id}/${action}`, body, headers);
 
 export const reload = (shipment) => Shipment.findById(shipment._id).lean();
 

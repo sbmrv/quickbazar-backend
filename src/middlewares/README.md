@@ -5,5 +5,4 @@
 - `requireAuth.js` — access-token cookie (Phase 1)
 - `requireRole.js` — role check (Phase 1)
 - `rateLimit.js` — auth limiter and public read limiter (Phases 1–2)
-
-Added in a later phase: `idempotency.js`.
+- `idempotency.js` — optional `Idempotency-Key` replay for rider actions

@@ -144,6 +144,8 @@ export async function respondToOffer(userId, shipmentId, accept) {
   if (!rider) throw new AppError('RIDER_REQUIRED', 'Ask an admin to approve your rider profile.', 403);
   const shipment = await Shipment.findById(shipmentId);
   if (!shipment) throw new AppError('NOT_FOUND', 'Shipment not found.', 404);
+  // A retried accept: the shipment is already this rider's, so say so instead of "offer gone".
+  if (accept && String(shipment.riderId) === String(rider._id)) return shipment;
   const offers = shipment.assignment?.offers ?? [];
   const offer = [...offers].reverse().find((row) => String(row.riderId) === String(rider._id) && row.response === 'pending');
   if (!offer) {
