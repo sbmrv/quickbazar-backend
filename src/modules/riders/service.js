@@ -8,6 +8,7 @@ import { Order, Shipment } from '../orders/model.js';
 import { toShipmentView, transitionShipment } from '../shipments/service.js';
 import { balancePaise } from '../ledger/service.js';
 import { respondToOffer } from '../../jobs/assignment.js';
+import { EVENT, recordEvent } from '../deliveryEvents/service.js';
 import { claimShipmentForRider } from './claim.js';
 import { riderGeoKey } from './geoKey.js';
 import { Rider } from './model.js';
@@ -107,30 +108,43 @@ export async function riderAction(userId, shipmentId, action, body) {
   const shipment = await Shipment.findOne({ _id: shipmentId, riderId: rider._id });
   if (!shipment) throw new AppError('NOT_FOUND', 'Shipment not found.', 404);
   const done = (moved) => toShipmentView(moved, 'rider');
+  const base = { shipmentId: shipment._id, orderId: shipment.orderId, riderId: rider._id, actor: { kind: 'rider', id: String(userId) } };
   // A rider on a bad network retries; repeating a step that already happened is a harmless no-op.
   const replay = { pickup: 'PICKED_UP', arrived: 'ARRIVED', deliver: 'DELIVERED', fail: 'DELIVERY_FAILED' }[action];
   if (shipment.status === replay) return done(shipment);
 
   if (action === 'pickup') {
-    if (shipment.pickupCode !== String(body.code ?? '')) throw new AppError('BAD_CODE', 'Pickup code did not match.', 400);
+    if (shipment.pickupCode !== String(body.code ?? '')) {
+      await recordEvent(EVENT.CODE_FAILED, { ...base, severity: 'warn' });
+      throw new AppError('BAD_CODE', 'Pickup code did not match.', 400);
+    }
     return done(await transitionShipment(shipment, 'PICKED_UP', 'rider', userId, ''));
   }
   if (action === 'arrived') {
     return done(await transitionShipment(shipment, 'ARRIVED', 'rider', userId, ''));
   }
   if (action === 'deliver') {
-    if (shipment.deliveryOtp !== String(body.otp ?? '')) throw new AppError('BAD_OTP', 'Delivery OTP did not match.', 400);
+    if (shipment.deliveryOtp !== String(body.otp ?? '')) {
+      await recordEvent(EVENT.OTP_FAILED, { ...base, severity: 'warn' });
+      throw new AppError('BAD_OTP', 'Delivery OTP did not match.', 400);
+    }
     const order = await Order.findById(shipment.orderId).lean();
     const extra = {};
     if (order?.paymentMethod === 'COD') {
       const due = shipment.cod?.amountPaise ?? order.pricing.grandTotal;
-      if (Number(body.codAmountPaise) !== due) throw new AppError('COD_AMOUNT', 'Collected cash must equal the amount due.', 400);
+      if (Number(body.codAmountPaise) !== due) {
+        await recordEvent(EVENT.COD_AMOUNT_MISMATCH, { ...base, severity: 'warn', meta: { duePaise: due, reportedPaise: Number(body.codAmountPaise) } });
+        throw new AppError('COD_AMOUNT', 'Collected cash must equal the amount due.', 400);
+      }
       extra.cod = { amountPaise: due, collectedAt: new Date(), collectedBy: rider._id };
     }
     // The cash details are saved in the same write as the status change, and the rider is freed
     // there too.
     const delivered = await transitionShipment(shipment, 'DELIVERED', 'rider', userId, '', extra);
-    if (order?.paymentMethod === 'COD') await Order.updateOne({ _id: order._id }, { paymentStatus: 'collected' });
+    if (order?.paymentMethod === 'COD') {
+      await Order.updateOne({ _id: order._id }, { paymentStatus: 'collected' });
+      await recordEvent(EVENT.COD_COLLECTED, { ...base, meta: { amountPaise: extra.cod.amountPaise } });
+    }
     return done(delivered);
   }
   // action === 'fail'
@@ -156,6 +170,12 @@ export async function manualAssign(shipmentId, riderId, actor) {
   await claimShipmentForRider(rider._id, shipment._id);
   await Shipment.updateOne({ _id: shipment._id }, { $set: { 'assignment.state': 'ASSIGNED' } });
   emitRoom(`user:${rider.userId}`, 'rider:assigned', { shipmentId: String(shipment._id) });
+  await recordEvent(EVENT.MANUAL_ASSIGN, {
+    shipmentId: shipment._id,
+    orderId: shipment.orderId,
+    riderId: rider._id,
+    actor: { kind: 'admin', id: String(actor.actorId) },
+  });
   await writeAudit({
     actorId: actor.actorId,
     action: 'shipment.assign_rider',

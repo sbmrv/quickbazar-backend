@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   shipment: { find: vi.fn() },
 }));
 
+vi.mock('../deliveryEvents/service.js', async () => ({ EVENT: (await import('../deliveryEvents/types.js')).EVENT, recordEvent: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../../config/env.js', () => ({ env: h.env }));
 vi.mock('../../config/razorpay.js', () => ({ razorpayClient: () => h.client }));
 vi.mock('../../utils/logger.js', () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() } }));

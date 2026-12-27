@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   writeAudit: vi.fn(),
 }));
 
+vi.mock('../deliveryEvents/service.js', async () => ({ EVENT: (await import('../deliveryEvents/types.js')).EVENT, recordEvent: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../../config/env.js', () => ({ env: { NODE_ENV: 'test' } }));
 vi.mock('../../config/razorpay.js', () => ({ razorpayClient: () => null, razorpayKeyId: () => 'key' }));
 vi.mock('../../utils/logger.js', () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() } }));

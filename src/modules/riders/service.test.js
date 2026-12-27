@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   claim: vi.fn(),
 }));
 
+vi.mock('../deliveryEvents/service.js', async () => ({ EVENT: (await import('../deliveryEvents/types.js')).EVENT, recordEvent: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../../config/redis.js', () => ({ getRedis: vi.fn() }));
 vi.mock('../../sockets/hub.js', () => ({ emitRoom: vi.fn() }));
 vi.mock('../audit/service.js', () => ({ writeAudit: h.writeAudit }));

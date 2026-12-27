@@ -52,7 +52,7 @@ Still to do for money safety: item 0.2 and a DB-backed integration run of the re
 
 | # | Status | Notes |
 |---|--------|-------|
-| 1.1 | Partly done | `DeliveryEvent` model, `recordEvent` (never throws, secrets scrubbed), and admin endpoints `GET /admin/shipments/:id/events` and `GET /admin/delivery-events`. Events are recorded for shipment transitions (and rejected ones), failed follow-up steps, and assignment offers/timeouts/exhaustion. **Not yet wired:** rider claim/release, OTP/code failures, COD events, refund and ledger events, late capture, reconcile actions. |
+| 1.1 | Mostly done | `DeliveryEvent` model, `recordEvent` (never throws, secrets scrubbed), admin endpoints `GET /admin/shipments/:id/events` and `GET /admin/delivery-events`. Events are recorded for transitions (and rejected ones), failed follow-ups, assignment offers, OTP/pickup-code failures, COD collected/mismatch, manual assign, refunds and late capture. **Not yet wired:** rider claim/release, ledger posted/failed, reconcile actions. |
 | 1.2 | Done | `X-Request-Id` on every response, one access-log line per request (route pattern only, no query strings), log redaction for OTPs, codes, tokens, auth headers and phones. The request id and user id are attached to every log line and event. morgan removed. |
 | 2.1 | Done | All queues retry 5 times with exponential backoff. Workers log failures, record `JOB_FAILED` after the last retry and `JOB_STALLED` on stalls, and have an `error` listener. |
 

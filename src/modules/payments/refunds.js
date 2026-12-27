@@ -3,6 +3,7 @@ import { razorpayClient } from '../../config/razorpay.js';
 import { AppError } from '../../utils/AppError.js';
 import { logger } from '../../utils/logger.js';
 import { Order, Payment, Shipment } from '../orders/model.js';
+import { EVENT, recordEvent } from '../deliveryEvents/service.js';
 import { splitByWeight } from './split.js';
 
 /** Payment statuses from which money can still be handed back. */
@@ -61,6 +62,8 @@ async function issueRefund(paymentId, { key, amountPaise, reason }) {
       );
   if (reserved.modifiedCount !== 1) return Payment.findById(payment._id);
 
+  const eventBase = { orderId: payment.orderId, meta: { key, amountPaise: due, reason } };
+  await recordEvent(EVENT.REFUND_REQUESTED, eventBase);
   let refundId;
   try {
     const client = razorpayClient();
@@ -81,6 +84,7 @@ async function issueRefund(paymentId, { key, amountPaise, reason }) {
       { $set: { 'refunds.$.status': 'failed', 'refunds.$.error': String(err?.message ?? err).slice(0, 300) }, $inc: { refundedPaise: -due } },
     );
     logger.error({ err, paymentId: String(payment._id), key, amountPaise: due }, 'refund failed');
+    await recordEvent(EVENT.REFUND_FAILED, { ...eventBase, severity: 'error', meta: { ...eventBase.meta, error: err?.message } });
     throw new AppError('REFUND_FAILED', 'The refund could not be issued. It will be retried.', 502);
   }
 
@@ -88,6 +92,7 @@ async function issueRefund(paymentId, { key, amountPaise, reason }) {
     { _id: payment._id, 'refunds.key': key },
     { $set: { 'refunds.$.status': 'processed', 'refunds.$.refundId': refundId } },
   );
+  await recordEvent(EVENT.REFUND_DONE, { ...eventBase, meta: { ...eventBase.meta, refundId } });
   const fresh = await Payment.findById(payment._id);
   const status = refundedPaise(fresh) >= fresh.amountPaise ? 'refunded' : 'partially_refunded';
   await Payment.updateOne({ _id: payment._id }, { status });

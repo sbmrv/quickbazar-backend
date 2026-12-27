@@ -5,6 +5,7 @@ import { AppError } from '../../utils/AppError.js';
 import { logger } from '../../utils/logger.js';
 import { writeAudit } from '../audit/service.js';
 import { Order, Payment, Shipment } from '../orders/model.js';
+import { EVENT, recordEvent } from '../deliveryEvents/service.js';
 import { transitionShipment } from '../shipments/service.js';
 import { CAPTURED_STATES, refundIfPaid } from './refunds.js';
 import { paymentSignature, signaturesMatch, webhookSignature } from './sign.js';
@@ -77,6 +78,7 @@ export async function capturePayment(providerOrderId, providerPaymentId) {
       { _id: payment._id },
       { $push: { events: { type: 'payment.captured_late', at: new Date(), providerPaymentId } } },
     );
+    await recordEvent(EVENT.PAYMENT_CAPTURED_LATE, { severity: 'warn', orderId: order._id, meta: { providerPaymentId } });
     try {
       await refundIfPaid(String(order._id), 'Payment captured after the order was cancelled', undefined, { key: 'late-capture' });
     } catch (err) {
