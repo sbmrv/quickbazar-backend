@@ -106,7 +106,7 @@ export async function placeOrder(userId, body, idempotencyKey) {
   }
   const method = body.paymentMethod === 'ONLINE' ? 'ONLINE' : 'COD';
   if (method === 'COD' && !quote.codAllowed) throw new AppError('COD_UNAVAILABLE', 'Cash on delivery is not available for this order.', 400);
-  if (body.expectedGrandTotalPaise != null && body.expectedGrandTotalPaise !== quote.pricing.grandTotal) {
+  if (body.expectedGrandTotalPaise !== undefined && body.expectedGrandTotalPaise !== null && body.expectedGrandTotalPaise !== quote.pricing.grandTotal) {
     throw new AppError('QUOTE_CHANGED', 'The total changed. Review the new quote.', 409, quote);
   }
 

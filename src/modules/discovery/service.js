@@ -192,8 +192,8 @@ export async function discoveryProducts(query) {
     .filter((card) => (inStockOnly ? card.inStock && card.mode : true))
     .filter((card) => (query.mode ? card.modes.some((mode) => mode.mode === query.mode) : true))
     .filter((card) => (query.maxEtaMin ? card.etaMinutes <= query.maxEtaMin : true))
-    .filter((card) => (query.minPrice != null ? card.pricePaise >= query.minPrice : true))
-    .filter((card) => (query.maxPrice != null ? card.pricePaise <= query.maxPrice : true));
+    .filter((card) => (query.minPrice !== undefined && query.minPrice !== null ? card.pricePaise >= query.minPrice : true))
+    .filter((card) => (query.maxPrice !== undefined && query.maxPrice !== null ? card.pricePaise <= query.maxPrice : true));
 
   if (!inStockOnly) {
     const stocked = cards.filter((card) => card.inStock);
